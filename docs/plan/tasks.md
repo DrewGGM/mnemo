@@ -42,7 +42,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - [x] T-008 Descarga y carga de LongMemEval_S y subconjunto de desarrollo
 - [x] T-009 Líneas base B0, B1, B2, lector, juez e informe · parcial (open-questions §3)
 - [x] T-010 Extracción de hechos (solo añadir) y recuperación de hechos
-- [ ] T-011 Experimento M1 sobre 60 preguntas y decisión
+- [x] T-011 Experimento M1 sobre 60 preguntas y decisión · parcial (open-questions §3)
 
 *Punto de control: hay una tabla real con B0, B1, B2 y mnemo sobre 60 preguntas, con coste medido por sesión. Se decide seguir, recortar o pivotar.*
 
@@ -294,10 +294,10 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-24 · **Decisión:** ADR-0002 (disparador de revisión), ADR-0004, ADR-0007 (decisión 14)
 - **Depende de:** T-009, T-010
 - **Leer antes:** docs/prd.md#dependencies--risks · docs/evaluation-plan.md#10-presupuesto
-- **Tocar solo:** eval/src/mnemo_eval/cli.py, eval/src/mnemo_eval/cache.py, eval/tests/test_cache.py, eval/results/m1-dev60/summary.json, docs/open-questions.md, docs/evaluation-plan.md
-- **No tocar:** internal/**
+- **Tocar solo:** eval/src/mnemo_eval/cli.py, eval/src/mnemo_eval/cache.py, eval/tests/test_cache.py, eval/results/m1-dev60/summary.json, docs/open-questions.md, docs/evaluation-plan.md, cmd/mnemo/main.go, internal/httpapi/episodes.go, facts_test.go, eval/src/mnemo_eval/arms.py, eval/tests/test_pipeline.py, eval/config/protocol.yaml, eval/src/mnemo_eval/client.py (open-questions §3, fila T-011 de "Tocar solo")
+- **No tocar:** internal/** salvo internal/httpapi/episodes.go
 - **Interfaces:**
-  - *Produce:* comando `mnemo-eval check-m1 <summary.json>` que falla si faltan los brazos B0, B1, B2 o M, si alguno tiene menos de 60 preguntas o si falta el coste por sesión, e imprime la diferencia M − B2 y el coste medido.
+  - *Produce:* comando `mnemo-eval check-m1 <summary.json>` que falla si faltan los brazos B0, B1, B2 o M, si alguno tiene menos de 60 preguntas o si falta el coste por sesión, e imprime la diferencia M − B2 y el coste medido; comandos `mnemo-eval extraction-proxy` (la caché, como endpoint compatible con OpenAI entre mnemo y el extractor), `mnemo-eval warm-cache` (llena la caché ingiriendo un subconjunto) y `mnemo-eval summarize-m1`, y `mnemo-eval run --cache <dir>`, que mide lector y juez contra el tope.
 - **Hecho cuando:**
   - [ ] La caché de extracción guarda la respuesta por SHA-256 de (contenido de la sesión, identificador del prompt, modelo) y una segunda corrida no hace llamadas de extracción (prueba con un contador).
   - [ ] Existe `eval/results/m1-dev60/summary.json` con los cuatro brazos sobre `dev60`: exactitud global y por tipo, tokens del lector, coste por sesión de ingesta y coste total gastado.

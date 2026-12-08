@@ -249,3 +249,60 @@ func TestFacts_RecallOverHTTPReturnsFacts(t *testing.T) {
 		t.Errorf("sources = %s, want [%s]", f.Sources, want)
 	}
 }
+
+// postEpisodes stores two user messages of session s-1 over HTTP at path and
+// returns the response.
+func postEpisodes(t *testing.T, mem *mnemo.Memory, subject, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	body := `{"subject":"` + subject + `","session_id":"s-1","messages":[` +
+		`{"role":"user","content":"I moved to Medellin","occurred_at":"2026-08-02T09:30:00Z"},` +
+		`{"role":"user","content":"I started working as a nurse","occurred_at":"2026-08-02T09:31:00Z"}]}`
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
+	httpapi.NewServer(httpapi.Deps{Memory: mem}).ServeHTTP(rec, req)
+	return rec
+}
+
+func TestFR3_PostEpisodesWithWaitExtracts(t *testing.T) {
+	chat := &scriptedChat{answers: []string{recordedAnswer(t, answerFact("The user lives in Medellin", "", 1))}}
+	mem := openMemoryWithChat(t, chat)
+	subject := newSubject(t)
+	if status := postEpisodes(t, mem, subject, "/v1/episodes?wait=true").Code; status != http.StatusOK {
+		t.Fatalf("POST /v1/episodes?wait=true status = %d, want 200", status)
+	}
+	if chat.calls != 1 {
+		t.Errorf("extractor calls = %d, want 1", chat.calls)
+	}
+	if facts := recallFacts(t, mem.Scope(devTenant, subject)); len(facts) != 1 {
+		t.Errorf("recall returned %d facts, want 1", len(facts))
+	}
+}
+
+func TestFR3_PostEpisodesWithoutWaitDoesNotExtract(t *testing.T) {
+	chat := &scriptedChat{}
+	mem := openMemoryWithChat(t, chat)
+	if status := postEpisodes(t, mem, newSubject(t), "/v1/episodes").Code; status != http.StatusAccepted {
+		t.Fatalf("POST /v1/episodes status = %d, want 202", status)
+	}
+	if chat.calls != 0 {
+		t.Errorf("extractor calls = %d, want 0", chat.calls)
+	}
+}
+
+func TestFR3_PostEpisodesWithWaitAnswers202WhenExtractionFails(t *testing.T) {
+	chat := &scriptedChat{}
+	mem := openMemoryWithChat(t, chat)
+	rec := postEpisodes(t, mem, newSubject(t), "/v1/episodes?wait=true")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST /v1/episodes?wait=true with a failing extractor: status = %d, want 202", rec.Code)
+	}
+	var got struct {
+		EpisodeIDs []string `json:"episode_ids"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.EpisodeIDs) != 2 {
+		t.Errorf("body = %s, want the 2 stored episode_ids", rec.Body.Bytes())
+	}
+	if chat.calls != 1 {
+		t.Errorf("extractor calls = %d, want 1", chat.calls)
+	}
+}

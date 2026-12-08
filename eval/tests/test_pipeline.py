@@ -44,7 +44,7 @@ class FakeMnemo:
     def recall(self, subject, query, **params):
         self.recalls.append(params)
         qid = next(q for q in self.recalled if subject.endswith("-" + q))
-        return {"episodes": [episode(c) for c in self.recalled[qid]]}
+        return {"facts": [], "episodes": [episode(c) for c in self.recalled[qid]]}
 
 
 def episode(content, session_id="s1", role="user"):
@@ -181,13 +181,28 @@ def test_full_history_arm_is_chronological_without_session_ids():
 def test_recall_arm_sends_protocol_params_and_strips_duplicate_suffix():
     fake = FakeMnemo({"q1": []})
     fake.recall = lambda subject, query, **params: (
-        fake.recalls.append(params) or {"episodes": [episode("x", "s#dup1"), episode("y", "t")]}
+        fake.recalls.append(params)
+        or {"facts": [], "episodes": [episode("x", "s#dup1"), episode("y", "t")]}
     )
     cfg = arms.ArmConfig("B2", "recall", {"sources": ["episodes.vector"], "max_tokens": 8000})
     out = arms.recall(toy_question([]), cfg, fake, "eval-q1")
     assert fake.recalls == [{"sources": ["episodes.vector"], "max_tokens": 8000}]
     assert out.retrieved_session_ids == ["s", "t"]
     assert out.context.splitlines()[0] == "[2026-03-10 (Tue) 15:04] user: x"
+
+
+def test_recall_arm_reads_facts_before_episodes():
+    source = {"session_id": "f#dup1", "occurred_at": "2026-03-01T09:00:00Z", "role": "user"}
+    fact = {"statement": "The user adopted a dog named Toby on 2026-03-01.", "sources": [source]}
+    fake = FakeMnemo({"q1": []})
+    recalled = {"facts": [fact], "episodes": [episode("y", "t")]}
+    fake.recall = lambda subject, query, **params: recalled
+    out = arms.recall(toy_question([]), arms.ArmConfig("M", "recall", {}), fake, "eval-q1")
+    assert out.context.splitlines() == [
+        "[2026-03-01 (Sun) 09:00] fact: The user adopted a dog named Toby on 2026-03-01.",
+        "[2026-03-10 (Tue) 15:04] user: y",
+    ]
+    assert out.retrieved_session_ids == ["f", "t"]
 
 
 def test_protocol_arms_follow_the_evaluation_plan():

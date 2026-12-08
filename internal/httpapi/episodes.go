@@ -14,6 +14,10 @@ import (
 // maxBodyBytes caps every request body (TH-11).
 const maxBodyBytes = 1 << 20
 
+// extractionWait is the longest ?wait=true waits for the extraction
+// (docs/architecture.md §7).
+const extractionWait = 60 * time.Second
+
 // devTenant is the development tenant inserted by 0001_init.sql. Every /v1
 // request uses it until requests carry a credential (T-012).
 var devTenant = [16]byte{15: 1}
@@ -43,7 +47,19 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 	for i, m := range req.Messages {
 		msgs[i] = mnemo.Message{Role: m.Role, Content: m.Content, OccurredAt: m.OccurredAt}
 	}
-	res, err := d.Memory.Scope(devTenant, req.Subject).Remember(r.Context(), msgs, mnemo.WithSession(req.SessionID))
+	opts := []mnemo.RememberOption{mnemo.WithSession(req.SessionID)}
+	status := http.StatusAccepted
+	if r.URL.Query().Get("wait") == "true" {
+		opts = append(opts, mnemo.WaitForExtraction(extractionWait))
+		status = http.StatusOK
+	}
+	res, err := d.Memory.Scope(devTenant, req.Subject).Remember(r.Context(), msgs, opts...)
+	if errors.Is(err, mnemo.ErrExtraction) {
+		// The episodes are stored: a 5xx would invite a retry that stores
+		// them again. 202 says the extraction did not end (docs/architecture.md §7).
+		d.Logger.Error("extraction failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		status, err = http.StatusAccepted, nil
+	}
 	if err != nil {
 		d.fail(w, r, err)
 		return
@@ -52,7 +68,7 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 	for i, id := range res.EpisodeIDs {
 		ids[i] = formatUUID(id)
 	}
-	d.respond(w, r, http.StatusAccepted, episodesResponse{EpisodeIDs: ids})
+	d.respond(w, r, status, episodesResponse{EpisodeIDs: ids})
 }
 
 // decodeJSON reads the body into dst and, if it cannot, writes the error

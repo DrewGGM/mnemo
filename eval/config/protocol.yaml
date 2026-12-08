@@ -46,6 +46,8 @@ arms:
     memory: none
   B1:
     memory: history
+  # B2 is the 40 episodes closest to the question that fit the budget: mnemo
+  # takes at most 40 candidates per source (docs/evaluation-plan.md, changes).
   B2:
     memory: recall
     recall:
@@ -56,12 +58,16 @@ arms:
     recall:
       max_tokens: 8000
 
-# List prices of docs/evaluation-plan.md section 4; the report prices the
-# reader with them. The judge has no verified price yet (Q-2).
+# List prices of docs/evaluation-plan.md section 4, standard tier. The report
+# prices the reader with them, and the M1 ledger every paid call. OpenAI lists
+# gpt-4o, whose snapshot is gpt-4o-2024-08-06.
 prices:
-  date: "2026-11-19"
-  source: https://aistudio.google.com/docs/pricing
+  date: "2026-12-08"
+  source: https://aistudio.google.com/docs/pricing and https://developers.openai.com/api/docs/pricing
   usd_per_million_tokens:
     gemini-3.1-flash-lite:
       input: 0.25
       output: 1.50
+    gpt-4o-2024-08-06:
+      input: 2.50
+      output: 10.00

@@ -21,6 +21,8 @@ LONGMEMEVAL_DATE = "%Y/%m/%d (%a) %H:%M"
 SHOWN_DATE = "%Y-%m-%d (%a) %H:%M"
 # A session id repeated within one history is stored as <id>#dup<n>.
 DUPLICATE_SUFFIX = re.compile(r"#dup\d+$")
+# Who a fact line says wrote it: the fact is mnemo's, stated by the message.
+FACT_ROLE = "fact"
 
 
 @dataclass(frozen=True)
@@ -80,12 +82,23 @@ def full_history(
 
 
 def recall(question: Question, cfg: ArmConfig, client: MnemoClient, subject: str) -> ArmOutput:
-    """B2 and M: what mnemo recalls for the question, in the order it ranks it."""
+    """B2 and M: what mnemo recalls for the question, in the order it ranks it.
+
+    Facts come first, as mnemo fills the budget with them first. A fact line
+    has the date and session of the first message it comes from.
+    """
     start = time.perf_counter()
-    episodes = client.recall(subject, question.question, **cfg.recall)["episodes"]
+    recalled = client.recall(subject, question.question, **cfg.recall)
     elapsed_ms = (time.perf_counter() - start) * 1000
-    lines = [memory_line(e["occurred_at"], e["role"], e["content"]) for e in episodes]
-    session_ids = [DUPLICATE_SUFFIX.sub("", e["session_id"]) for e in episodes]
+    sources = [f["sources"][0] for f in recalled["facts"]]
+    lines = [
+        memory_line(s["occurred_at"], FACT_ROLE, f["statement"])
+        for f, s in zip(recalled["facts"], sources, strict=True)
+    ]
+    lines += [memory_line(e["occurred_at"], e["role"], e["content"]) for e in recalled["episodes"]]
+    session_ids = [
+        DUPLICATE_SUFFIX.sub("", item["session_id"]) for item in sources + recalled["episodes"]
+    ]
     return _output(lines, elapsed_ms, session_ids)
 
 

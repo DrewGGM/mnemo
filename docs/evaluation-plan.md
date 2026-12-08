@@ -36,7 +36,7 @@ Todos comparten lector, prompt de lectura, juez y, salvo B0 y B1, presupuesto de
 |---|---|---|
 | **B0 — sin memoria** | El lector recibe solo la pregunta y su fecha | Suelo: cuánto se acierta sin información |
 | **B1 — contexto completo** | Todo el historial en el prompt, en orden cronológico | La alternativa "sin sistema de memoria"; también el coste a batir |
-| **B2 — top-k vectorial** | Rondas embebidas con el mismo modelo, top-k por coseno hasta llenar el presupuesto | La línea base a superar; es mnemo con todo apagado salvo `episodes.vector` |
+| **B2 — top-k vectorial** | Rondas embebidas con el mismo modelo, los 40 más cercanos por coseno que caben en el presupuesto (registro de cambios, 2026-12-08) | La línea base a superar; es mnemo con todo apagado salvo `episodes.vector` |
 | **M — mnemo completo** | Configuración por defecto | Titular |
 
 Ablaciones, cada una frente a M:
@@ -78,7 +78,7 @@ Modelos por defecto (supuesto A-3; son configuración):
 | Lector | Gemini 3.1 Flash-Lite | igual | igual |
 | Embeddings | Qwen3-Embedding-0.6B, 1.024 dimensiones | local: 0; alojado: USD 0,012 por millón | [precios](https://developers.cloudflare.com/workers-ai/platform/pricing/) |
 | Reranker (A6) | `bge-reranker-base` | USD 0,003 por millón | igual |
-| Juez | `gpt-4o-2024-08-06` | sin verificar (Q-2) | — |
+| Juez | `gpt-4o-2024-08-06` | USD 2,50 / 10,00 por millón (precio de `gpt-4o` al 2026-12-08) | [precios](https://developers.openai.com/api/docs/pricing) |
 
 Los precios de Gemini Flash cambian el 2027-01-01 según su página; la tabla del protocolo lleva fecha y el informe la imprime.
 
@@ -172,19 +172,22 @@ La comparación con el conjunto oráculo separa los dos grandes grupos: si M fal
 
 ## 10. Presupuesto
 
-Estimación propia, a precio de lista del modelo por defecto. Se sustituye por la medición de M1.
+Estimación propia del 2026-11-19, a precio de lista del modelo por defecto, con la medición de M1 donde ya la hay. La corrida de M1 se detuvo el 2026-12-08 en la cuota diaria del nivel gratuito de Gemini (500 peticiones por proyecto y modelo) con 463 de las 2.874 sesiones de `dev60` extraídas y ninguna pregunta leída ([open-questions.md §3](open-questions.md#3-anotaciones-que-deja-una-tarea), filas T-011): el coste por sesión es una medición parcial, y la lectura y el juez siguen sin medir.
 
 | Concepto | Cálculo | USD |
 |---|---|---|
-| Ingesta de una sesión (~2.900 tokens) | extracción ≈ 3.500 entrada + 500 salida; veredictos ≈ 1.500 entrada + 200 salida | ≈ 0,0023 |
-| Ingesta completa (500 preguntas × ~40 sesiones) | 20.000 sesiones × 0,0023, sin caché | ≈ 46 |
+| Extracción de una sesión, **medida** (T-011, 463 sesiones de `dev60`, precios del 2026-12-08) | 3.135 tokens de entrada y 313 de salida por sesión de media (pensamiento incluido), una llamada por sesión | 0,00125 |
+| Veredictos de conflicto de una sesión (estimado; no existen hasta T-018 y T-019) | ≈ 1.500 entrada + 200 salida | ≈ 0,0007 |
+| Ingesta completa (500 preguntas × ~48 sesiones) | 23.867 sesiones × (0,00125 medido + 0,0007 estimado); la caché no ahorra entre preguntas, porque su clave lleva la fecha de la sesión (registro de cambios, 2026-12-08) | ≈ 46 |
 | B1 contexto completo | 500 × 115.000 tokens de entrada | ≈ 14 |
 | Lectura de B0, B2, M y ablaciones de lectura | ~12 brazos × 500 × ~6.000 tokens | ≈ 9 |
-| Ingesta de desarrollo (60 preguntas), por cada reingesta | 2.400 sesiones × 0,0023 | ≈ 5,5 |
+| Ingesta de desarrollo (60 preguntas), por cada reingesta sin caché | 2.874 sesiones × 0,00125 medido, sin veredictos | ≈ 3,6 |
 | Embeddings y reranker | local, o céntimos alojado | < 1 |
-| Juez | no estimado: precio sin verificar | Q-2 |
+| Juez | `gpt-4o-2024-08-06` a 2,50 / 10,00 por millón; sin medir | — |
 
-La suma a precio de lista (≈ 70 más el juez y las reingestas de desarrollo) **supera el tope de USD 60**. Formas de cerrar la brecha, en orden de preferencia: (1) la caché de sesiones, si el supuesto A-6 se cumple; (2) el precio por lotes, a mitad, para la ingesta final; (3) la capa gratuita del proveedor repartida en varios días; (4) reducir la corrida final a un subconjunto estratificado de 250 preguntas y declararlo. La decisión se toma al cerrar M1, con el coste por sesión ya medido (Q-1).
+Gasto contado de M1 hasta el 2026-12-08: USD 0,58 a precio de lista, todo extracción (en el nivel gratuito el gasto real es 0), frente al tope de USD 12.
+
+La suma a precio de lista (≈ 70 más el juez) **supera el tope de USD 60**. Formas de cerrar la brecha, en orden de preferencia: (1) la caché de sesiones queda descartada: con la fecha en la clave no se repite ninguna sesión entre preguntas (A-6, fila T-008 de open-questions §3); (2) el precio por lotes, a mitad, para la ingesta final; (3) la capa gratuita del proveedor repartida en varios días, a 500 peticiones al día, unas 48 jornadas para la ingesta completa; (4) reducir la corrida final a un subconjunto estratificado de 250 preguntas y declararlo. La decisión se toma al cerrar M1, con la exactitud de los cuatro brazos (Q-1).
 
 ## 11. Reproducción
 
@@ -215,3 +218,7 @@ Se commitea `eval/results/<protocolo>/summary.json` y la tabla en Markdown. Las 
 | Fecha | Cambio | Motivo | Brazos reejecutados |
 |---|---|---|---|
 | 2026-11-19 | Versión inicial | — | — |
+| 2026-12-08 | B2 son los 40 episodios más cercanos que caben en el presupuesto, no el top-k "hasta llenar" las 8.000 tokens: `recall` trae como máximo 40 candidatos por fuente (architecture §9) | Cambiar el número de candidatos es un cambio del servicio fuera de M1 (open-questions §3, fila T-011 de B2); M recibe los mismos 40 episodios más hasta 40 hechos, así que M − B2 mide lo que añaden los hechos | Ninguno: es la primera corrida real |
+| 2026-12-08 | El brazo M muestra al lector cada hecho como una línea `[fecha] fact: <statement>`, con la fecha y la sesión del primer mensaje del que sale, antes de los episodios y en el orden de `recall` | El prompt de lectura no cambia; la línea tiene la misma forma que la de un episodio | Ninguno |
+| 2026-12-08 | La clave de la caché de extracción (§4, punto 1) es el SHA-256 del turno de usuario que mnemo envía al extractor (contenido de la sesión con su fecha y la de cada mensaje), del identificador del prompt (SHA-256 del prompt de sistema y del esquema) y del modelo | Sin la fecha, la respuesta de otra pregunta daría hechos con `valid_from` de otra fecha (open-questions §3, fila T-011 de la caché); con ella, la caché no ahorra entre preguntas (A-6) y solo evita repetir una corrida | Ninguno |
+| 2026-12-08 | Precio del juez `gpt-4o-2024-08-06` en la tabla del protocolo: USD 2,50 / 10,00 por millón (entrada / salida), el de `gpt-4o` en la página de OpenAI del 2026-12-08; el de Gemini 3.1 Flash-Lite, comprobado el mismo día, no cambia | Cierra la parte de precios de Q-2; el registro de gasto de M1 lo necesita | Ninguno |

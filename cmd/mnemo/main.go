@@ -105,7 +105,11 @@ func runServe(ctx context.Context, getenv func(string) string, logger *slog.Logg
 	if err != nil {
 		return err
 	}
-	mem, err := mnemo.Open(ctx, pool, mnemo.Config{Embedder: embedder})
+	chat, err := newChat(cfg)
+	if err != nil {
+		return err
+	}
+	mem, err := mnemo.Open(ctx, pool, mnemo.Config{Chat: chat, Embedder: embedder})
 	if err != nil {
 		return err
 	}
@@ -166,6 +170,20 @@ func newEmbedder(cfg config.Config, logger *slog.Logger) (mnemo.Embedder, error)
 		return nil, fmt.Errorf("MNEMO_EMBED_*: %w", err)
 	}
 	return mnemo.OpenAICompatibleEmbedder(cfg.EmbedBaseURL, cfg.EmbedAPIKey, cfg.EmbedModel, cfg.EmbedDim), nil
+}
+
+// newChat returns the OpenAI-compatible chat model that MNEMO_LLM_* name,
+// which extracts facts, or nil, which keeps episodes only, when
+// MNEMO_LLM_BASE_URL is not set.
+func newChat(cfg config.Config) (mnemo.ChatModel, error) {
+	if cfg.ChatBaseURL == "" {
+		return nil, nil
+	}
+	// As with the embedder, an invalid configuration stops the process at start.
+	if _, err := provider.NewChat(cfg.ChatBaseURL, cfg.ChatAPIKey, cfg.ChatModel); err != nil {
+		return nil, fmt.Errorf("MNEMO_LLM_*: %w", err)
+	}
+	return mnemo.OpenAICompatibleChat(cfg.ChatBaseURL, cfg.ChatAPIKey, cfg.ChatModel), nil
 }
 
 func serve(ctx context.Context, cfg config.Config, deps httpapi.Deps, logger *slog.Logger) error {

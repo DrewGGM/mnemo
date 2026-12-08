@@ -41,7 +41,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - [x] T-007 Adaptadores de chat y embeddings compatibles con OpenAI · parcial (open-questions §3)
 - [x] T-008 Descarga y carga de LongMemEval_S y subconjunto de desarrollo
 - [x] T-009 Líneas base B0, B1, B2, lector, juez e informe · parcial (open-questions §3)
-- [ ] T-010 Extracción de hechos (solo añadir) y recuperación de hechos
+- [x] T-010 Extracción de hechos (solo añadir) y recuperación de hechos
 - [ ] T-011 Experimento M1 sobre 60 preguntas y decisión
 
 *Punto de control: hay una tabla real con B0, B1, B2 y mnemo sobre 60 preguntas, con coste medido por sesión. Se decide seguir, recortar o pivotar.*
@@ -274,10 +274,10 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-3, FR-4, FR-9 (fuente `facts.vector`) · **Decisión:** ADR-0002, ADR-0007
 - **Depende de:** T-007
 - **Leer antes:** docs/architecture.md#9-algoritmos-que-fijan-el-comportamiento · docs/adr/ADR-0002-episodios-y-hechos-bitemporales.md
-- **Tocar solo:** internal/store/migrations/0002_facts.sql, internal/store/facts.go, internal/extract/extract.go, internal/extract/prompts/extract_v1.txt, internal/extract/extract_test.go, internal/store/facts_test.go, mnemo.go, internal/httpapi/recall.go
+- **Tocar solo:** internal/store/migrations/0002_facts.sql, internal/store/facts.go, internal/extract/extract.go, internal/extract/prompts/extract_v1.txt, internal/extract/extract_test.go, internal/store/facts_test.go, mnemo.go, internal/httpapi/recall.go, types.go, integration_test.go, facts_test.go (open-questions §3, fila T-010 de "Tocar solo")
 - **No tocar:** internal/resolve/** (no existe aún), internal/store/migrations/0001_init.sql
 - **Interfaces:**
-  - *Produce:* `extract.Extract(ctx, chat mnemo.ChatModel, w extract.Window) ([]extract.Candidate, mnemo.Usage, error)` con `Window{SessionDate time.Time; Context, New []mnemo.Message}` y `Candidate{Subject, Predicate, Object string; ObjectIsEntity bool; Statement string; ValidFrom, ValidTo *time.Time; Confidence float32; SourceSeq []int}`; `store.InsertFact`, `store.SearchFactsByVector`; tablas `facts` y `fact_sources`.
+  - *Produce:* `extract.Extract(ctx, chat extract.ChatModel, w extract.Window) ([]extract.Candidate, provider.Usage, error)`, donde `extract.ChatModel` es `Complete(ctx, provider.ChatRequest) (provider.ChatResponse, error)` (`mnemo.ChatModel` cerraría un ciclo de importación; open-questions §3, fila T-010 de las interfaces), con `Window{SessionDate time.Time; Context, New []extract.Message}`, `Message{Seq int; Role, Content string; OccurredAt time.Time}` y `Candidate{Subject, Predicate, Object string; ObjectIsEntity bool; Statement string; ValidFrom, ValidTo *time.Time; Confidence float32; SourceSeq []int}`; `store.InsertFacts` (el lote en una transacción), `store.SearchFactsByVector`, `store.ExtractionWindow`; `mnemo.Config.Chat`, `mnemo.WaitForExtraction(d)`, `mnemo.ErrExtraction`, `mnemo.Source` con `SourceFactsVector` y `SourceEpisodesVector`, `mnemo.Sources(...)`, `mnemo.Fact`, `mnemo.FactSource` y `RecallResult.Facts`; tablas `facts` y `fact_sources`.
 - **Hecho cuando:**
   - [ ] `0002_facts.sql` crea `facts` y `fact_sources` con las restricciones de docs/architecture.md, incluido el índice único parcial sobre `(tenant_id, chain_id) where status = 'active'`, salvo las claves foráneas hacia `entities`, que añade `0007_entities.sql` (A-15, ADR-0007).
   - [ ] `Remember` con `WaitForExtraction` llama al extractor una vez por lote, valida la salida contra el esquema, descarta candidatos sin `SourceSeq` válido e inserta cada hecho como `active` con su propio `chain_id` y sus filas en `fact_sources`, con la instantánea `session_id`, `seq`, `occurred_at` y `role` copiada del episodio (ADR-0007, decisión 4).

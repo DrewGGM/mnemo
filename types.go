@@ -30,9 +30,39 @@ type Episode struct {
 	Score float64
 }
 
-// RecallResult holds the episodes of the subject closest to the query, most
-// similar first, and how long each stage took.
+// Fact is a stored fact returned by Recall.
+type Fact struct {
+	ID        [16]byte
+	Statement string
+	Predicate string
+	// ValidFrom and ValidTo bound when the fact is true in the world; nil
+	// is an open end.
+	ValidFrom *time.Time
+	ValidTo   *time.Time
+	// Status is active, superseded, retracted, archived or quarantined.
+	Status string
+	// Trust is user, assistant or untrusted: the least trusted role among
+	// its sources.
+	Trust string
+	// Score is the cosine similarity between the fact and the query.
+	Score   float64
+	Sources []FactSource
+}
+
+// FactSource is a message a fact comes from. EpisodeID is nil if the
+// episode no longer exists; the rest is kept from when the fact was stored.
+type FactSource struct {
+	EpisodeID  *[16]byte
+	SessionID  string
+	Seq        int
+	OccurredAt time.Time
+	Role       string
+}
+
+// RecallResult holds the facts and the episodes of the subject closest to
+// the query, most similar first, and how long each stage took.
 type RecallResult struct {
+	Facts    []Fact
 	Episodes []Episode
 	Timings  Timings
 }
@@ -48,7 +78,8 @@ type Timings struct {
 type RememberOption func(*rememberOptions)
 
 type rememberOptions struct {
-	sessionID string
+	sessionID   string
+	extractWait time.Duration
 }
 
 // WithSession stores the messages in session id. Sequence numbers are
@@ -57,15 +88,38 @@ func WithSession(id string) RememberOption {
 	return func(o *rememberOptions) { o.sessionID = id }
 }
 
+// WaitForExtraction extracts facts from the stored messages before Remember
+// returns, waiting at most d. A negative d is invalid input and zero turns
+// it off; without a ChatModel in Config it has no effect.
+func WaitForExtraction(d time.Duration) RememberOption {
+	return func(o *rememberOptions) { o.extractWait = d }
+}
+
 // RecallOption changes what Recall returns.
 type RecallOption func(*recallOptions)
 
 type recallOptions struct {
-	maxTokens int
+	maxTokens  int
+	sources    []Source
+	sourcesSet bool
 }
 
-// MaxTokens caps the estimated tokens of the returned episodes; n must be
-// positive. The default is 1500.
+// Source is a list of candidates that Recall can search.
+type Source string
+
+// The sources Recall searches; without the Sources option, all of them.
+const (
+	SourceFactsVector    Source = "facts.vector"
+	SourceEpisodesVector Source = "episodes.vector"
+)
+
+// Sources limits Recall to the given sources; at least one is required.
+func Sources(sources ...Source) RecallOption {
+	return func(o *recallOptions) { o.sources, o.sourcesSet = sources, true }
+}
+
+// MaxTokens caps the estimated tokens of the returned facts and episodes,
+// counted facts first; n must be positive. The default is 1500.
 func MaxTokens(n int) RecallOption {
 	return func(o *recallOptions) { o.maxTokens = n }
 }

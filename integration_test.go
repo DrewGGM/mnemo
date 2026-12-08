@@ -46,6 +46,12 @@ var migrateOnce = sync.OnceValue(func() error {
 
 func openMemory(t *testing.T) *mnemo.Memory {
 	t.Helper()
+	return openMemoryWithChat(t, nil)
+}
+
+// openMemoryWithChat opens a Memory that extracts facts with chat.
+func openMemoryWithChat(t *testing.T, chat mnemo.ChatModel) *mnemo.Memory {
+	t.Helper()
 	if err := migrateOnce(); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
@@ -54,7 +60,7 @@ func openMemory(t *testing.T) *mnemo.Memory {
 		t.Fatalf("pgxpool.New: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	mem, err := mnemo.Open(t.Context(), pool, mnemo.Config{Embedder: mnemo.FakeEmbedder(1024)})
+	mem, err := mnemo.Open(t.Context(), pool, mnemo.Config{Chat: chat, Embedder: mnemo.FakeEmbedder(1024)})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

@@ -2,7 +2,7 @@
 
 Long-term memory for LLM agents, as a small Go library and a self-hostable service backed by PostgreSQL and nothing else.
 
-**Status: walking skeleton (milestone M0 of [docs/plan](docs/plan/README.md)).** The service stores messages as episodes and recalls them by vector similarity over REST and MCP (stdio); the evaluation harness runs end to end with fake models. Fact extraction, hybrid retrieval, tenants and authentication are not built yet, and embeddings come from a deterministic fake until a real adapter exists. Every benchmark cell below says "pending" until the harness has produced it.
+**Status: milestone M1 of [docs/plan](docs/plan/README.md) (does fact extraction pay off?).** The service stores messages as episodes and, when a chat model is configured, extracts append-only facts from them (`POST /v1/episodes?wait=true`). Recall searches episodes and facts by vector similarity over REST, and episodes over MCP (stdio). Chat and embedding models are reached through OpenAI-compatible adapters. The evaluation harness runs the baselines and mnemo with real reader and judge models, but the M1 run on 60 development questions has not finished, so every benchmark cell below still says "pending". Conflict resolution, hybrid retrieval, tenants and authentication are not built yet.
 
 ## The problem
 
@@ -62,7 +62,7 @@ agent / app ──REST / MCP / Go API──▶ mnemo ──SQL──▶ PostgreS
 
 Details, diagrams, data model and API: [docs/architecture.md](docs/architecture.md).
 
-## Running the skeleton
+## Running the service
 
 Requires Docker with Compose. The stack builds the image on first start (add `--build` after a change), starts PostgreSQL, applies the migrations and publishes the service on `127.0.0.1:8080`:
 
@@ -73,7 +73,13 @@ curl -fsS -X POST http://127.0.0.1:8080/v1/episodes -H 'Content-Type: applicatio
 curl -fsS -X POST http://127.0.0.1:8080/v1/recall -H 'Content-Type: application/json' -d '{"subject":"demo","query":"where do I live?","max_tokens":500}'
 ```
 
-`/v1` has no authentication yet: every request uses a development tenant, and the caller names the subject. Do not publish the image or the port beyond loopback, and do not store real conversations in it, until credentials land (task T-012 of the plan). Commands for tests, linters and the harness are in [CONTRIBUTING.md](CONTRIBUTING.md) (Spanish).
+The Compose service gets no model variables: it embeds with a deterministic fake meant for tests and does not extract facts. To use real models, run `mnemo serve` outside Compose with `MNEMO_LLM_*` and `MNEMO_EMBED_*` set (the variables are listed in [CONTRIBUTING.md](CONTRIBUTING.md) §2).
+
+`/v1` has no authentication yet: every request uses a development tenant, and the caller names the subject. It reads only `application/json` bodies sent to a loopback host name, which keeps web pages out, but any local process can read and write every subject. Do not publish the image or the port beyond loopback, and do not store real conversations in it, until credentials land (task T-012 of the plan). Commands for tests, linters and the harness are in [CONTRIBUTING.md](CONTRIBUTING.md) (Spanish).
+
+### Data sent to model providers
+
+With `MNEMO_EMBED_*` set, the embedding endpoint receives the text of every stored message, of every extracted fact and of every recall query. With `MNEMO_LLM_*` set, each extraction sends the chat endpoint the new messages of the request and up to four earlier messages of the same session, with their dates and roles, besides the extraction prompt. With models served on loopback (for example Ollama) none of this leaves the machine. Until the trust levels of task T-025 land, a stored `tool` or `system` message can also yield facts that recall returns like any other, so do not feed it third-party tool output.
 
 ## Repository layout
 
@@ -94,7 +100,8 @@ docs/
   plan/              milestones and the ordered task list
 *.go                 root package: the public Go API
 cmd/mnemo/           binary: serve, migrate, mcp
-internal/            config, store (all SQL and migrations), httpapi, mcpserver
+internal/            config, store (all SQL and migrations), extract (fact extraction),
+                     provider (OpenAI-compatible chat and embeddings), httpapi, mcpserver
 deploy/initdb/       database roles created on first start
 test/e2e/            end-to-end test against the Compose stack
 tools/               architecture and dependency checkers run in CI
@@ -102,7 +109,7 @@ eval/                Python evaluation harness (mnemo-eval)
 Dockerfile, docker-compose.yml
 ```
 
-Still planned: extraction, resolution, retrieval, policy and provider packages under `internal/`, and `api/openapi.yaml`.
+Still planned: resolution, retrieval and policy packages under `internal/`, and `api/openapi.yaml`.
 
 The documents under `docs/` are written in Spanish.
 

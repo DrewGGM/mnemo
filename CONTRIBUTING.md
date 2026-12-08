@@ -20,7 +20,7 @@ Los comandos que dependen de un programa o archivo que aún no existe indican la
 - Go ≥ 1.26 (`go.mod` fija `toolchain go1.26.11`), Docker con Compose, `uv`.
 - Secretos solo por variables de entorno; `.env` está ignorado por git. `.env.example` llega con T-036.
 - El servicio `db` de Compose publica PostgreSQL en `127.0.0.1:55432` (variable `MNEMO_DB_PORT`), no en 5432, para no chocar con un PostgreSQL local. Las URL de prueba apuntan ahí: `postgres://mnemo_app:<contraseña>@127.0.0.1:55432/mnemo?sslmode=disable` y lo mismo con `mnemo_admin`; las contraseñas de desarrollo están en `docker-compose.yml` (T-002).
-- Gancho de pre-commit versionado (desde T-003): se activa con `git config core.hooksPath .githooks`, una vez por clon. Ejecuta formato, `go vet`, `staticcheck` y `go test ./...`, y el commit no se crea si alguno falla. `.gitattributes` mantiene en LF los `.go` y el gancho aunque `core.autocrlf` sea `true`.
+- Gancho de pre-commit versionado (desde T-003): se activa con `git config core.hooksPath .githooks`, una vez por clon. Ejecuta formato, `go vet`, `staticcheck`, `go test ./...` y, desde T-006, `ruff check`, `ruff format --check` y `pytest -m "not integration"` con `uv`; el commit no se crea si alguno falla. `.gitattributes` mantiene en LF los `.go` y el gancho aunque `core.autocrlf` sea `true`.
 
 Variables:
 
@@ -29,11 +29,14 @@ Variables:
 | `MNEMO_DATABASE_URL` | Conexión del servicio con el rol `mnemo_app` (obligatoria) | T-001 |
 | `MNEMO_ADMIN_DATABASE_URL` | Conexión con el rol `mnemo_admin`; solo la leen `mnemo migrate`, `mnemo tenant create` y `mnemo key create`, nunca `serve` ni `mcp`. En Compose solo la tiene el servicio de una vez `admin` (ADR-0007, decisión 2) | T-002 |
 | `MNEMO_LISTEN_ADDR` | Dirección de escucha; por defecto `127.0.0.1:8080` | T-001 |
-| `MNEMO_LLM_BASE_URL`, `MNEMO_LLM_API_KEY`, `MNEMO_LLM_MODEL` | Modelo de chat compatible con OpenAI | T-001 |
-| `MNEMO_EMBED_BASE_URL`, `MNEMO_EMBED_API_KEY`, `MNEMO_EMBED_MODEL` | Modelo de embeddings | T-001 |
+| `MNEMO_LLM_BASE_URL`, `MNEMO_LLM_API_KEY`, `MNEMO_LLM_MODEL` | Modelo de chat compatible con OpenAI. `mnemo serve` extrae hechos con él si `MNEMO_LLM_BASE_URL` está definida (T-011); el harness lo usa como lector (T-009), y si `MNEMO_LLM_MODEL` está definida tiene que ser el modelo `reader` del protocolo | T-001 |
+| `MNEMO_EMBED_BASE_URL`, `MNEMO_EMBED_API_KEY`, `MNEMO_EMBED_MODEL` | Modelo de embeddings; sin `MNEMO_EMBED_BASE_URL`, `mnemo serve` usa el embebedor falso de las pruebas (T-007) | T-001 |
+| `MNEMO_JUDGE_BASE_URL`, `MNEMO_JUDGE_API_KEY`, `MNEMO_JUDGE_MODEL` | Juez del harness, compatible con OpenAI; `MNEMO_JUDGE_MODEL`, si está definida, tiene que ser el modelo `judge` del protocolo | T-009 |
 | `MNEMO_EMBED_DIM` | Debe ser `1024` o el proceso no arranca (ADR-0006) | T-001 |
 | `MNEMO_RERANK_URL` | Reranker opcional | T-001 |
 | `MNEMO_DB_PORT` | Puerto del host en el que Compose publica la base; por defecto `55432` | T-002 |
+| `MNEMO_ADMIN_DB_PASSWORD`, `MNEMO_APP_DB_PASSWORD` | Contraseñas de `mnemo_admin` y `mnemo_app` que lee `deploy/initdb/01-roles.sql` al crear la base; las fijan `docker-compose.yml` y el CI | T-002 |
+| `MNEMO_E2E_BASE_URL` | Servicio contra el que corre `test/e2e`; por defecto `http://127.0.0.1:8080` | T-004 |
 | `MNEMO_TEST_DATABASE_URL` | Pruebas de integración, rol `mnemo_app` | T-002 |
 | `MNEMO_TEST_ADMIN_DATABASE_URL` | Pruebas de integración, rol `mnemo_admin` (migraciones) | T-002 |
 | `MNEMO_MCP_SUBJECT` | Sujeto de `mnemo mcp` hasta que exista la credencial | T-005, se retira en T-029 |
@@ -136,6 +139,8 @@ N4 — dominio (antes de cerrar un hito)
   (desde M1) uv run --project eval mnemo-eval run --protocol eval/config/protocol.yaml --split dev60 --arms B2,M
 ```
 
+La última línea de N4 exige modelos reales y `mnemo serve` fuera de Compose; se ejecuta con el flujo de M1 de "Reproducción del benchmark".
+
 Las líneas de Python existen desde T-006; `tools/archcheck` y `tools/depbudget`, desde T-003.
 
 ### Otras compuertas
@@ -171,9 +176,21 @@ Reproducción del benchmark ([docs/evaluation-plan.md §11](docs/evaluation-plan
 ```
 docker compose up -d --wait
 uv run --project eval mnemo-eval fetch                                               (T-008)
-uv run --project eval mnemo-eval run --protocol eval/config/protocol.yaml --arms all (T-009 crea protocol.yaml)
+uv run --project eval mnemo-eval run --protocol eval/config/protocol.yaml --arms all (T-008 crea protocol.yaml; T-009 le añade modelos y brazos)
 uv run --project eval mnemo-eval report --out eval/results/                         (T-009)
 ```
+
+Experimento de M1 (T-011), con la caché de extracción y el registro de gasto en `eval/cache/m1-dev60`:
+
+```
+uv run --project eval mnemo-eval extraction-proxy --protocol eval/config/protocol.yaml --cache eval/cache/m1-dev60 --port 8091 --min-interval 4
+uv run --project eval mnemo-eval warm-cache --protocol eval/config/protocol.yaml --split dev60
+uv run --project eval mnemo-eval run --protocol eval/config/protocol.yaml --split dev60 --arms M --cache eval/cache/m1-dev60
+uv run --project eval mnemo-eval summarize-m1 --protocol eval/config/protocol.yaml --split dev60 --cache eval/cache/m1-dev60 --out eval/results/m1-dev60/summary.json
+uv run --project eval mnemo-eval check-m1 eval/results/m1-dev60/summary.json
+```
+
+`extraction-proxy` escucha en `127.0.0.1` y reenvía al modelo de `MNEMO_LLM_*` solo las peticiones de extracción de mnemo; `mnemo serve` se lanza con `MNEMO_LLM_BASE_URL=http://127.0.0.1:8091/v1`. El orden completo, en dos fases (líneas base sin extracción; luego M), con el arranque del servicio y la llamada de calentamiento de los embeddings, está en [docs/open-questions.md §3](docs/open-questions.md#3-anotaciones-que-deja-una-tarea), fila T-011 de la corrida real.
 
 Comprobación de que los resultados no mezclan protocolos (T-009): `uv run --project eval mnemo-eval verify-protocol eval/results`.
 

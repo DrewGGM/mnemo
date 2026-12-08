@@ -1,108 +1,18 @@
 import json
 import threading
-import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from chat_payloads import MODEL, PRICES, completion, request
 
 from mnemo_eval import cache, cli
 from mnemo_eval.client import MnemoClient, MnemoError
 from mnemo_eval.datasets.longmemeval import Question, Session
 from mnemo_eval.models import Completion
 
-MODEL = "gemini-3.1-flash-lite"
-SESSIONS = 3
 TOY_SESSIONS = 3  # the sessions of fixtures/toy.json
-PRICES = cache.Prices({MODEL: {"input": 0.25, "output": 1.50}})
-DAILY_429 = (
-    b'[{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": [{"violations": '
-    b'[{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}]'
-)
-
-
-def completion(text='{"facts": []}', prompt_tokens=1000, total_tokens=1200, finish_reason="stop"):
-    message = {"role": "assistant", "content": text}
-    usage = {"prompt_tokens": prompt_tokens, "completion_tokens": total_tokens - prompt_tokens}
-    return {
-        "model": MODEL,
-        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
-        "usage": usage | {"total_tokens": total_tokens},
-    }
-
-
-def request(user='{"session_date": "2023-05-20 (Saturday)"}', system="extract", model=MODEL):
-    return {
-        "model": model,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        "temperature": 0,
-        "response_format": {"type": "json_schema", "json_schema": {"name": "facts"}},
-    }
-
-
-@pytest.fixture
-def upstream():
-    """An OpenAI-compatible endpoint that answers with its scripted replies, in order."""
-    replies, calls = [], []
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            status, body = replies.pop(0) if replies else (200, json.dumps(completion()).encode())
-            self.send_response(status)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, format, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_address[1]}/v1", replies, calls
-    server.shutdown()
-    server.server_close()
-
-
-def new_proxy(tmp_path, base_url, budget=12.0, sleeps=None):
-    ledger = cache.Ledger(tmp_path / "ledger", "extraction", PRICES, budget)
-    return cache.ExtractionProxy(
-        cache.ExtractionCache(tmp_path / "extraction"),
-        ledger,
-        cache.Upstream(base_url, "test-key"),
-        sleep=(sleeps.append if sleeps is not None else lambda s: None),
-        clock=lambda: 0.0,
-    )
-
-
-def test_second_run_makes_no_extraction_calls(tmp_path, upstream):
-    base_url, _, calls = upstream
-    sessions = [request(user=f'{{"new_messages": [{n}]}}') for n in range(SESSIONS)]
-    first = [new_proxy(tmp_path, base_url).answer(body) for body in sessions]
-    assert len(calls) == SESSIONS
-    # A second run: a new proxy over the same cache directory.
-    second = [new_proxy(tmp_path, base_url).answer(body) for body in sessions]
-    assert len(calls) == SESSIONS
-    assert second == first
-
-
-def test_proxy_serves_chat_completions_over_http(tmp_path, upstream):
-    base_url, _, calls = upstream
-    server = cache.serve(new_proxy(tmp_path, base_url), "127.0.0.1", 0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_address[1]}/v1/chat/completions",
-            data=json.dumps(request()).encode(),
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310 - http on loopback
-            assert json.load(resp) == completion()
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert calls == [request()]
 
 
 def test_cache_key_is_session_content_prompt_and_model():
@@ -116,27 +26,6 @@ def test_cache_key_is_session_content_prompt_and_model():
         {**request(), "response_format": {"type": "json_object"}},
     ]
     assert len({key, *(cache.cache_key(body) for body in others)}) == len(others) + 1
-
-
-def test_ledger_records_paid_and_cached_extraction(tmp_path, upstream):
-    base_url, _, _ = upstream
-    proxy = new_proxy(tmp_path, base_url)
-    proxy.answer(request())
-    proxy.answer(request())
-    rows = proxy.ledger.rows()
-    assert [(r["role"], r["cached"]) for r in rows] == [("extraction", False), ("extraction", True)]
-    assert (rows[0]["input_tokens"], rows[0]["output_tokens"]) == (1000, 200)
-    assert proxy.ledger.spent()["total"] == pytest.approx((1000 * 0.25 + 200 * 1.50) / 1e6)
-
-
-def test_budget_reached_stops_extraction_calls(tmp_path, upstream):
-    base_url, _, calls = upstream
-    proxy = new_proxy(tmp_path, base_url, budget=0.0005)
-    assert proxy.answer(request(user="a"))[0] == HTTPStatus.OK
-    status, body = proxy.answer(request(user="b"))
-    assert status == HTTPStatus.PAYMENT_REQUIRED
-    assert "budget" in body["error"]["message"]
-    assert len(calls) == 1
 
 
 def test_metered_model_records_tokens_and_stops_at_budget(tmp_path):
@@ -161,90 +50,12 @@ def test_model_without_price_is_refused(tmp_path):
         cache.MeteredModel(None, "gpt-x", "judge", ledger)
 
 
-def test_proxy_refuses_a_model_without_price_before_calling_upstream(tmp_path, upstream):
-    base_url, _, calls = upstream
-    status, body = new_proxy(tmp_path, base_url).answer(request(model="gpt-x"))
-    assert status == HTTPStatus.BAD_REQUEST
-    assert "no price for gpt-x" in body["error"]["message"]
-    assert calls == []
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        completion(finish_reason="length"),
-        completion(finish_reason="content_filter"),
-        {**completion(), "choices": []},
-        {
-            **completion(),
-            "choices": [{"message": {"content": "", "refusal": "no"}, "finish_reason": "stop"}],
-        },
-        completion(text='{"facts": ['),
-        completion(text='{"facts": [{"subject": "user"}]}'),
-        completion(text='{"facts": [], "notes": ""}'),
-    ],
-)
-def test_answer_mnemo_rejects_is_paid_and_not_cached(tmp_path, upstream, reply):
-    base_url, replies, calls = upstream
-    replies.append((200, json.dumps(reply).encode()))
-    proxy = new_proxy(tmp_path, base_url)
-    assert proxy.answer(request()) == (HTTPStatus.OK, reply)
-    assert proxy.answer(request()) == (HTTPStatus.OK, completion())
-    assert calls == [request(), request()]
-    assert [r["cached"] for r in proxy.ledger.rows()] == [False, False]
-
-
 def test_ledger_leaves_out_a_line_still_being_written(tmp_path):
     ledger = cache.Ledger(tmp_path, "models", PRICES, 12.0)
     ledger.record("reader", MODEL, (10, 1), cached=False)
     with (tmp_path / "extraction.jsonl").open("w", encoding="utf-8", newline="\n") as f:
         f.write('{"role": "extraction", "mod')
     assert [r["role"] for r in ledger.rows()] == ["reader"]
-
-
-def test_upstream_must_be_an_http_url():
-    with pytest.raises(ValueError, match="http or https"):
-        cache.open_upstream("MNEMO_LLM", 0.0, env={"MNEMO_LLM_BASE_URL": "file:///x"})
-
-
-def test_per_minute_quota_is_retried_after_a_wait(tmp_path, upstream):
-    base_url, replies, calls = upstream
-    replies.append((429, b'[{"error": {"status": "RESOURCE_EXHAUSTED"}}]'))
-    sleeps = []
-    status, _ = new_proxy(tmp_path, base_url, sleeps=sleeps).answer(request())
-    assert status == HTTPStatus.OK
-    assert calls == [request(), request()]
-    assert cache.BACKOFF_S[0] in sleeps
-
-
-def test_daily_quota_spent_after_every_retry_stops_forwarding(tmp_path, upstream):
-    base_url, replies, calls = upstream
-    attempts = len(cache.BACKOFF_S) + 1
-    replies.extend([(429, DAILY_429)] * attempts)
-    proxy = new_proxy(tmp_path, base_url)
-    status, body = proxy.answer(request(user="a"))
-    assert status == HTTPStatus.TOO_MANY_REQUESTS
-    assert "PerDay" in body["error"]["message"]
-    assert proxy.answer(request(user="b"))[0] == HTTPStatus.TOO_MANY_REQUESTS
-    assert len(calls) == attempts
-    assert proxy.ledger.rows() == []
-
-
-def test_daily_quota_that_clears_on_retry_does_not_stop(tmp_path, upstream):
-    base_url, replies, calls = upstream
-    replies.append((429, DAILY_429))
-    proxy = new_proxy(tmp_path, base_url)
-    assert proxy.answer(request(user="a"))[0] == HTTPStatus.OK
-    assert proxy.daily_quota is None
-    assert calls == [request(user="a"), request(user="a")]
-
-
-def test_upstream_error_body_is_not_passed_on(tmp_path, upstream):
-    base_url, replies, _ = upstream
-    replies.append((400, b'{"error": {"message": "echo of the session content"}}'))
-    status, body = new_proxy(tmp_path, base_url).answer(request())
-    assert status == HTTPStatus.BAD_REQUEST
-    assert "session content" not in json.dumps(body)
 
 
 def test_ingestion_cost_per_session(tmp_path):
@@ -342,14 +153,14 @@ def test_budget_counts_the_ledger_of_every_process(tmp_path):
         models.check()
 
 
-def test_upstream_calls_keep_the_pace(tmp_path, upstream):
-    base_url, _, _ = upstream
-    sleeps = []
-    proxy = new_proxy(tmp_path, base_url, sleeps=sleeps)
-    proxy.upstream = cache.Upstream(base_url, "test-key", min_interval_s=4.0)
-    proxy.answer(request(user="a"))
-    proxy.answer(request(user="b"))
-    assert sleeps == [0.0, 4.0]
+def test_calls_in_flight_count_against_the_budget(tmp_path):
+    ledger = cache.Ledger(tmp_path, "extraction", PRICES, budget_usd=0.001)
+    with ledger.reserve(0.0006), pytest.raises(cache.BudgetExceededError), ledger.reserve(0.0006):
+        pass
+    with ledger.reserve(0.0006):  # released when the first call ended
+        ledger.record("extraction", MODEL, (2000, 0), cached=False)
+    with pytest.raises(cache.BudgetExceededError), ledger.reserve(0.0006):
+        pass
 
 
 def test_warm_cache_skips_failed_sessions_and_counts_them():

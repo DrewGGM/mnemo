@@ -4,7 +4,10 @@ package httpapi
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/DrewGGM/mnemo"
@@ -33,9 +36,35 @@ func NewServer(deps Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("GET /readyz", readyz(deps.Ready))
-	mux.HandleFunc("POST /v1/episodes", deps.postEpisodes)
-	mux.HandleFunc("POST /v1/recall", deps.postRecall)
+	mux.HandleFunc("POST /v1/episodes", loopbackOnly(deps.postEpisodes))
+	mux.HandleFunc("POST /v1/recall", loopbackOnly(deps.postRecall))
 	return mux
+}
+
+// loopbackOnly serves only requests whose Host names the loopback interface.
+// /v1 has no credential until T-012, and a web page that rebinds its own DNS
+// name to 127.0.0.1 is same-origin with the service but sends its own name as
+// Host (TH-3).
+func loopbackOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !isLoopbackHost(r.Host) {
+			writeError(w, http.StatusMisdirectedRequest, "MISDIRECTED_REQUEST", "Host must name the loopback interface")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	name, _, err := net.SplitHostPort(host)
+	if err != nil {
+		name = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	}
+	if strings.EqualFold(name, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(name)
+	return err == nil && ip.IsLoopback()
 }
 
 // healthz reports liveness only: it never touches the database, so an

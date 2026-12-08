@@ -1,6 +1,6 @@
 # mnemo — arquitectura
 
-Estado: aceptada para implementación · Última revisión: 2026-11-21 ([ADR-0007](adr/ADR-0007-operaciones-sin-inquilino-y-ajustes-del-plan.md))
+Estado: aceptada para implementación · Última revisión: 2026-12-08 (cierre de M1: códigos 415 y 421 de §7)
 
 Requisitos en [prd.md](prd.md). Decisiones irreversibles en [adr/](adr/README.md).
 
@@ -436,7 +436,9 @@ Sobre de error único, nunca 200 con error:
 {"error": {"code": "IDEMPOTENCY_CONFLICT", "message": "…", "details": {}}}
 ```
 
-Códigos: `UNAUTHENTICATED` 401 · `FORBIDDEN` 403 (ámbito insuficiente o sujeto distinto del de la credencial) · `NOT_FOUND` 404 · `IDEMPOTENCY_CONFLICT`, `EPISODE_CONFLICT`, `INVALID_STATE` 409 · `PAYLOAD_TOO_LARGE` 413 · `VALIDATION_FAILED`, `INVALID_OCCURRED_AT` 422 · `RATE_LIMITED` 429 con `Retry-After` · `INTERNAL` 500 · `UNAVAILABLE` 503.
+Códigos: `UNAUTHENTICATED` 401 · `FORBIDDEN` 403 (ámbito insuficiente o sujeto distinto del de la credencial) · `NOT_FOUND` 404 · `IDEMPOTENCY_CONFLICT`, `EPISODE_CONFLICT`, `INVALID_STATE` 409 · `PAYLOAD_TOO_LARGE` 413 · `UNSUPPORTED_MEDIA_TYPE` 415 (cuerpo que no es `application/json`) · `MISDIRECTED_REQUEST` 421 (`Host` que no nombra la interfaz de bucle local) · `VALIDATION_FAILED`, `INVALID_OCCURRED_AT` 422 · `RATE_LIMITED` 429 con `Retry-After` · `INTERNAL` 500 · `UNAVAILABLE` 503.
+
+Desde el cierre de M1, `/v1` solo lee cuerpos `application/json` y solo atiende un `Host` de bucle local (`localhost` o una IP de bucle local, con cualquier puerto): sin credencial, una página web podría escribir con un `POST` simple de otro origen o leer con *DNS rebinding* (TH-3). T-012/T-013 sustituyen la regla del `Host` por una lista configurable cuando exista la credencial.
 
 Versionado en la URL. Añadir campos opcionales no rompe; quitar o renombrar exige `/v2`.
 

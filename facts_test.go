@@ -214,8 +214,7 @@ type recallResponse struct {
 func postRecall(t *testing.T, mem *mnemo.Memory, body string) recallResponse {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/recall", strings.NewReader(body))
-	httpapi.NewServer(httpapi.Deps{Memory: mem}).ServeHTTP(rec, req)
+	httpapi.NewServer(httpapi.Deps{Memory: mem}).ServeHTTP(rec, jsonRequest(t, "/v1/recall", body))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
 	}
@@ -258,9 +257,16 @@ func postEpisodes(t *testing.T, mem *mnemo.Memory, subject, path string) *httpte
 		`{"role":"user","content":"I moved to Medellin","occurred_at":"2026-08-02T09:30:00Z"},` +
 		`{"role":"user","content":"I started working as a nurse","occurred_at":"2026-08-02T09:31:00Z"}]}`
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
-	httpapi.NewServer(httpapi.Deps{Memory: mem}).ServeHTTP(rec, req)
+	httpapi.NewServer(httpapi.Deps{Memory: mem}).ServeHTTP(rec, jsonRequest(t, path, body))
 	return rec
+}
+
+// jsonRequest is a JSON POST to path from loopback, as /v1 requires.
+func jsonRequest(t *testing.T, path, body string) *http.Request {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1:8080"+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	return req
 }
 
 func TestFR3_PostEpisodesWithWaitExtracts(t *testing.T) {

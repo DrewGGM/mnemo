@@ -1,45 +1,25 @@
 """The extraction cache and the spend ledger of M1 (docs/evaluation-plan.md §4, §10).
 
-mnemo extracts facts with the chat model that MNEMO_LLM_BASE_URL names. During
-a run that URL is ExtractionProxy, an OpenAI-compatible endpoint on loopback
-that forwards each request once and answers it again from disk, so a second
-run makes no extraction calls. Every paid call of the run, extraction, reader
-and judge, goes to one ledger, and no paid call starts once the ledger reaches
-the budget.
+The extraction proxy (proxy.py) answers mnemo's extraction requests from this
+cache, so a second run makes no extraction calls. Every paid call of the run,
+extraction, reader and judge, goes to one ledger, and no paid call starts once
+the ledger reaches the budget.
 """
 
 import contextlib
 import hashlib
 import json
 import os
-import re
-import sys
 import tempfile
 import threading
-import time
-import urllib.error
-import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, override
-from urllib.parse import urlsplit
+from typing import Any
 
-from mnemo_eval.client import _NoRedirect
 from mnemo_eval.models import ChatModel, Completion
 
 PER_MILLION = 1_000_000
-# mnemo's chat adapter gives up on a call after 30 s, but the proxy waits for
-# a slow or rate-limited upstream longer than that and caches the answer when
-# it comes, so the next run of that session finds it.
-UPSTREAM_TIMEOUT_S = 120.0
-RETRY_WITHIN_S = 90.0
-BACKOFF_S = (2, 4, 8, 16, 30, 30)
-RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
-# Gemini names the quota a 429 ran out of; a daily one does not refill by waiting.
-DAILY_QUOTA = re.compile(r'"quotaId":\s*"([A-Za-z-]*PerDay[A-Za-z-]*)"')
 EXTRACTION = "extraction"
 # Finish reasons whose text mnemo's chat adapter rejects (internal/provider/chat.go).
 REJECTED_FINISH = frozenset({"length", "content_filter"})
@@ -163,6 +143,7 @@ class Ledger:
         self.prices = prices
         self.budget_usd = budget_usd
         self._lock = threading.Lock()
+        self._reserved = 0.0
 
     def record(self, role: str, model: str, tokens: tuple[int, int], cached: bool) -> None:
         self.prices.cost(model, *tokens)  # a model without a price cannot be budgeted
@@ -192,10 +173,29 @@ class Ledger:
 
     def check(self) -> None:
         """Raises BudgetExceededError once the ledger reaches the budget."""
+        self._check(0.0)
+
+    @contextlib.contextmanager
+    def reserve(self, usd: float) -> Iterator[None]:
+        """Holds usd of the budget for one paid call, which must be recorded
+        before the block ends. Calls in flight count against the budget, so
+        concurrent calls cannot all pass the check and overspend it together.
+        """
+        with self._lock:
+            self._check(self._reserved + usd)
+            self._reserved += usd
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._reserved -= usd
+
+    def _check(self, pending_usd: float) -> None:
         total = self.spent()["total"]
-        if total >= self.budget_usd:
+        if total >= self.budget_usd or total + pending_usd > self.budget_usd:
             raise BudgetExceededError(
-                f"spent USD {total:.4f} of a budget of USD {self.budget_usd:.2f}"
+                f"spent USD {total:.4f}, and USD {pending_usd:.4f} in calls about to start, "
+                f"of a budget of USD {self.budget_usd:.2f}"
             )
 
 
@@ -213,169 +213,6 @@ class MeteredModel:
         tokens = (reply.input_tokens, reply.output_tokens)
         self._ledger.record(self._role, self._name, tokens, cached=False)
         return reply
-
-
-@dataclass(frozen=True)
-class Upstream:
-    """The extraction model's OpenAI-compatible endpoint, called at most once
-    every min_interval_s seconds, the pace its requests-per-minute quota allows."""
-
-    base_url: str
-    api_key: str
-    min_interval_s: float = 0.0
-
-
-def open_upstream(
-    env_prefix: str, min_interval_s: float, env: Mapping[str, str] = os.environ
-) -> Upstream:
-    """The endpoint that <env_prefix>_BASE_URL and _API_KEY name."""
-    base_url = env.get(f"{env_prefix}_BASE_URL", "")
-    parts = urlsplit(base_url)
-    # urllib openers also open file:// and ftp:// URLs.
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        raise ValueError(f"{env_prefix}_BASE_URL must be an http or https URL")
-    return Upstream(base_url, env.get(f"{env_prefix}_API_KEY", ""), min_interval_s)
-
-
-class ExtractionProxy:
-    """Answers POST .../chat/completions from the cache or from upstream."""
-
-    def __init__(
-        self,
-        cache: ExtractionCache,
-        ledger: Ledger,
-        upstream: Upstream,
-        sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        self.cache, self.ledger, self.upstream = cache, ledger, upstream
-        self._sleep, self._clock = sleep, clock
-        self.forwarded = 0
-        self.daily_quota: str | None = None
-        self._lock = threading.Lock()
-        self._next_call = 0.0
-        self._opener = urllib.request.build_opener(_NoRedirect)
-
-    def answer(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        """The status and JSON body that answer one chat request."""
-        key = cache_key(body)
-        model = str(body.get("model"))
-        cached = self.cache.get(key)
-        if cached is not None:
-            self.ledger.record(EXTRACTION, model, usage_tokens(cached), cached=True)
-            return HTTPStatus.OK, cached
-        return self._forward(key, model, body)
-
-    def _forward(self, key: str, model: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        if self.daily_quota:
-            return _error(HTTPStatus.TOO_MANY_REQUESTS, f"daily quota {self.daily_quota} spent")
-        try:
-            self.ledger.prices.cost(model, 0, 0)
-        except ValueError as err:
-            return _error(HTTPStatus.BAD_REQUEST, str(err))
-        try:
-            self.ledger.check()
-        except BudgetExceededError as err:
-            return _error(HTTPStatus.PAYMENT_REQUIRED, str(err))
-        status, payload = self._call_with_retries(body)
-        if status != HTTPStatus.OK:
-            return status, payload
-        if "usage" in payload:
-            self.ledger.record(EXTRACTION, model, usage_tokens(payload), cached=False)
-        else:
-            print("extraction-proxy: upstream answer without usage, not counted", file=sys.stderr)
-        if accepted(payload):
-            self.cache.put(key, payload)
-        return status, payload
-
-    def _call_with_retries(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        """Retries 429 and 5xx; a daily quota still spent after every retry stops
-        all further calls, as a single 429 may name it before it is spent."""
-        deadline = self._clock() + RETRY_WITHIN_S
-        for wait in (*BACKOFF_S, None):
-            status, raw = self._call(body)
-            if status == HTTPStatus.OK:
-                return status, json.loads(raw)
-            quota = _daily_quota(status, raw)
-            print(
-                f"extraction-proxy: upstream answered HTTP {status} {quota or ''}", file=sys.stderr
-            )
-            if status not in RETRY_STATUS or wait is None or self._clock() + wait > deadline:
-                break
-            self._sleep(wait)
-        if quota:
-            self.daily_quota = quota
-            print(f"extraction-proxy: daily quota {quota} spent", file=sys.stderr)
-            return _error(status, f"daily quota {quota} spent")
-        return _error(status, "upstream error")
-
-    def _pace(self) -> None:
-        """Waits for the next free slot of the upstream's pace and takes it."""
-        with self._lock:
-            start = max(self._clock(), self._next_call)
-            self._next_call = start + self.upstream.min_interval_s
-            self.forwarded += 1
-        self._sleep(max(0.0, start - self._clock()))
-
-    def _call(self, body: dict[str, Any]) -> tuple[int, bytes]:
-        """One paced upstream call: its status and body; 502 without an answer."""
-        self._pace()
-        req = urllib.request.Request(  # noqa: S310 - Upstream is checked by open_upstream
-            self.upstream.base_url.rstrip("/") + "/chat/completions",
-            data=json.dumps(body).encode(),
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self.upstream.api_key}",
-            },
-            method="POST",
-        )
-        try:
-            with self._opener.open(req, timeout=UPSTREAM_TIMEOUT_S) as resp:
-                return resp.status, resp.read()
-        except urllib.error.HTTPError as err:
-            with err:
-                return err.code, err.read()
-        except OSError as err:
-            print(f"extraction-proxy: no answer: {type(err).__name__}", file=sys.stderr)
-            return HTTPStatus.BAD_GATEWAY, b""
-
-
-def _daily_quota(status: int, raw: bytes) -> str | None:
-    if status != HTTPStatus.TOO_MANY_REQUESTS:
-        return None
-    match = DAILY_QUOTA.search(raw.decode(errors="replace"))
-    return match.group(1) if match else None
-
-
-def _error(status: int, message: str) -> tuple[int, dict[str, Any]]:
-    """An OpenAI-style error body; never the upstream's, which may quote the request."""
-    return status, {"error": {"code": HTTPStatus(status).phrase, "message": message}}
-
-
-def serve(proxy: ExtractionProxy, host: str, port: int) -> ThreadingHTTPServer:
-    """An HTTP server on host:port that hands every chat request to proxy."""
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802 - the name http.server calls
-            if not self.path.endswith("/chat/completions"):
-                status, body = _error(HTTPStatus.NOT_FOUND, "only POST .../chat/completions")
-            else:
-                length = int(self.headers.get("Content-Length", "0"))
-                status, body = proxy.answer(json.loads(self.rfile.read(length)))
-            data = json.dumps(body).encode()
-            # mnemo may have given up waiting; the answer is cached all the same.
-            with contextlib.suppress(ConnectionError):
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-        @override
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            """Silent: a line per request would bury the progress lines."""
-
-    return ThreadingHTTPServer((host, port), Handler)
 
 
 def ingestion_cost(cache: ExtractionCache, prices: Prices, sessions: int) -> dict[str, Any]:

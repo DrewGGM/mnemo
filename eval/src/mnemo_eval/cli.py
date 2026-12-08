@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from mnemo_eval import cache, pipeline, report
+from mnemo_eval import cache, pipeline, proxy, report
 from mnemo_eval.client import MnemoClient, MnemoError
 from mnemo_eval.datasets import longmemeval
 from mnemo_eval.models import ModelError
@@ -37,6 +37,8 @@ M1_QUESTIONS = 60
 M1_BUDGET_USD = 12.0
 # mnemo extracts with the model of these variables; the proxy calls it.
 EXTRACTION_ENV = "MNEMO_LLM"
+# The prompt mnemo extracts with; the proxy forwards no other.
+EXTRACTION_PROMPT = Path("internal/extract/prompts/extract_v1.txt")
 LEDGER = "ledger"
 EXTRACTIONS = "extraction"
 
@@ -185,12 +187,15 @@ def _metered(
 
 def _proxy(protocol: Path, cache_dir: Path, port: int, min_interval_s: float) -> int:
     spec = pipeline.load_protocol(protocol)
-    proxy = cache.ExtractionProxy(
+    # The extractor is the reader's model: both come from MNEMO_LLM_MODEL.
+    extraction = proxy.Extraction(spec.reader.model, proxy.extraction_prompt(EXTRACTION_PROMPT))
+    forwarder = proxy.ExtractionProxy(
         cache.ExtractionCache(cache_dir / EXTRACTIONS),
         _ledger(spec, cache_dir, cache.EXTRACTION),
-        cache.open_upstream(EXTRACTION_ENV, min_interval_s),
+        proxy.open_upstream(EXTRACTION_ENV, min_interval_s),
+        extraction,
     )
-    server = cache.serve(proxy, "127.0.0.1", port)
+    server = proxy.serve(forwarder, "127.0.0.1", port)
     print(f"extraction-proxy on http://127.0.0.1:{port}/v1, cache {cache_dir}", flush=True)
     try:
         server.serve_forever()
@@ -198,7 +203,7 @@ def _proxy(protocol: Path, cache_dir: Path, port: int, min_interval_s: float) ->
         pass
     finally:
         server.server_close()
-    print(f"extraction-proxy: {proxy.forwarded} upstream calls", flush=True)
+    print(f"extraction-proxy: {forwarder.forwarded} upstream calls", flush=True)
     return 0
 
 

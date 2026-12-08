@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"time"
 
@@ -72,9 +73,15 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 }
 
 // decodeJSON reads the body into dst and, if it cannot, writes the error
-// response and returns false.
+// response and returns false. Only application/json is read: a web page can
+// send any other body cross-origin without a CORS preflight (TH-3).
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(dst)
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
+		return false
+	}
+	err = json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(dst)
 	if err == nil {
 		return true
 	}

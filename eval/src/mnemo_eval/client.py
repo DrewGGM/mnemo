@@ -1,6 +1,8 @@
 """HTTP client for the mnemo service, on the standard library."""
 
+import http.client
 import json
+import os
 import urllib.error
 import urllib.request
 from http import HTTPStatus
@@ -9,6 +11,9 @@ from urllib.parse import urlsplit
 
 # The server waits up to 60 s for extraction when wait=true.
 DEFAULT_TIMEOUT_S = 70.0
+
+# Every /v1 route needs a Bearer key, created with `mnemo key create`.
+API_KEY_ENV = "MNEMO_EVAL_API_KEY"
 
 
 class MnemoError(Exception):
@@ -24,14 +29,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class MnemoClient:
-    """Calls the /v1 routes of one mnemo service."""
+    """Calls the /v1 routes of one mnemo service.
+
+    Without api_key, the key is the value of MNEMO_EVAL_API_KEY.
+    """
 
     def __init__(self, base_url: str, api_key: str | None = None) -> None:
         # urllib openers also open file:// and ftp:// URLs.
         if urlsplit(base_url).scheme not in ("http", "https"):
             raise ValueError("base_url must be an http or https URL")
         self._base_url = base_url.rstrip("/")
-        self._api_key = api_key
+        self._api_key = api_key if api_key is not None else os.environ.get(API_KEY_ENV)
         self._opener = urllib.request.build_opener(_NoRedirect)
 
     def remember(
@@ -71,7 +79,14 @@ class MnemoClient:
             with err:
                 detail = _error_detail(err.read())
             raise MnemoError(f"POST {path}: HTTP {err.code}: {detail}") from None
-        except (urllib.error.URLError, TimeoutError) as err:
+        # urllib wraps in URLError only the errors of sending the request; a
+        # connection cut while reading the response surfaces as one of the others.
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+        ) as err:
             raise MnemoError(f"POST {path}: {err}") from None
 
 

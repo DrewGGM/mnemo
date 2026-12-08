@@ -39,6 +39,7 @@ Variables:
 | `MNEMO_E2E_BASE_URL` | Servicio contra el que corre `test/e2e`; por defecto `http://127.0.0.1:8080` | T-004 |
 | `MNEMO_TEST_DATABASE_URL` | Pruebas de integración, rol `mnemo_app` | T-002 |
 | `MNEMO_TEST_ADMIN_DATABASE_URL` | Pruebas de integración, rol `mnemo_admin` (migraciones) | T-002 |
+| `MNEMO_EVAL_API_KEY` | Credencial `Bearer` con la que `mnemo-eval` llama a `/v1` (`MnemoClient`, cuando no recibe `api_key`); se crea con `mnemo key create` (ADR-0007, decisión 16) | T-012 |
 | `MNEMO_MCP_SUBJECT` | Sujeto de `mnemo mcp` hasta que exista la credencial | T-005, se retira en T-029 |
 | `MNEMO_API_KEY` | Credencial de `mnemo mcp` por stdio | T-029 |
 
@@ -134,10 +135,14 @@ N3 — integración (antes de dar una tarea por hecha)
 N4 — dominio (antes de cerrar un hito)
   docker compose up -d --wait
   go test -tags=e2e ./test/e2e
+  tenant="$(docker compose run --rm -T admin tenant create eval)"
+  export MNEMO_EVAL_API_KEY="$(docker compose run --rm -T admin key create --tenant "$tenant" --scopes read,write)"
   uv run --project eval mnemo-eval run --protocol eval/config/smoke.yaml --arms all
   go tool govulncheck ./...
   (desde M1) uv run --project eval mnemo-eval run --protocol eval/config/protocol.yaml --split dev60 --arms B2,M
 ```
+
+Desde T-012 toda ruta `/v1` exige `Authorization: Bearer`. La prueba de punta a punta crea su propio inquilino y su clave con `docker compose run --rm -T admin`; la evaluación toma la clave de `MNEMO_EVAL_API_KEY`, creada igual, en un contenedor efímero del servicio `admin` y nunca en el servicio `mnemo`, que no tiene la credencial de `mnemo_admin` (ADR-0007, decisiones 2 y 16). El nombre del inquilino es único: si ya existe, se elige otro. La clave se imprime una sola vez; solo se guarda su SHA-256.
 
 La última línea de N4 exige modelos reales y `mnemo serve` fuera de Compose; se ejecuta con el flujo de M1 de "Reproducción del benchmark".
 
@@ -169,9 +174,11 @@ mnemo tenant create <nombre>                                        (T-012)
 mnemo key create --tenant <id> --scopes <lista> [--subject <id>]    (T-012)
 ```
 
-`migrate`, `tenant create` y `key create` necesitan `MNEMO_ADMIN_DATABASE_URL`. Con Compose se ejecutan en un contenedor efímero del servicio `admin`, no en el servicio `mnemo`: `docker compose run --rm -T admin migrate` (y, desde T-012, `docker compose run --rm -T admin tenant create <nombre>`).
+`migrate`, `tenant create` y `key create` necesitan `MNEMO_ADMIN_DATABASE_URL`. Con Compose se ejecutan en un contenedor efímero del servicio `admin`, no en el servicio `mnemo`: `docker compose run --rm -T admin migrate`, `docker compose run --rm -T admin tenant create <nombre>` y `docker compose run --rm -T admin key create --tenant <id> --scopes read,write`. `tenant create` imprime el identificador del inquilino y `key create`, la clave (`mnemo_<8>_<secreto>`), solos en la salida estándar; los registros van a la de error. `--scopes` admite `read`, `write` y `admin` separados por comas; con `--subject` la clave solo alcanza a ese sujeto.
 
-Reproducción del benchmark ([docs/evaluation-plan.md §11](docs/evaluation-plan.md#11-reproducción)):
+No hay subcomando para revocar una clave (fila T-012 «Revocación de claves» de [docs/open-questions.md](docs/open-questions.md) §3). Se revoca con SQL como `mnemo_admin`, por el prefijo de 8 caracteres que sigue a `mnemo_`; en Compose, dentro del contenedor de la base: `docker compose exec -T db psql -U mnemo_admin -d mnemo -c "UPDATE api_keys SET revoked_at = now() WHERE prefix = '<8>' AND revoked_at IS NULL"`. La siguiente petición con esa clave recibe 401.
+
+Reproducción del benchmark ([docs/evaluation-plan.md §11](docs/evaluation-plan.md#11-reproducción)), con `MNEMO_EVAL_API_KEY` exportada como en N4 (contra un `mnemo serve` fuera de Compose, la crea `mnemo key create` con `MNEMO_ADMIN_DATABASE_URL`):
 
 ```
 docker compose up -d --wait

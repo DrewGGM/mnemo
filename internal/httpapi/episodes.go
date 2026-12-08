@@ -19,10 +19,6 @@ const maxBodyBytes = 1 << 20
 // (docs/architecture.md §7).
 const extractionWait = 60 * time.Second
 
-// devTenant is the development tenant inserted by 0001_init.sql. Every /v1
-// request uses it until requests carry a credential (T-012).
-var devTenant = [16]byte{15: 1}
-
 type episodesRequest struct {
 	Subject   string        `json:"subject"`
 	SessionID string        `json:"session_id"`
@@ -44,6 +40,10 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	scope := scopeFor(w, r, d.Memory, req.Subject)
+	if scope == nil {
+		return
+	}
 	msgs := make([]mnemo.Message, len(req.Messages))
 	for i, m := range req.Messages {
 		msgs[i] = mnemo.Message{Role: m.Role, Content: m.Content, OccurredAt: m.OccurredAt}
@@ -54,7 +54,7 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 		opts = append(opts, mnemo.WaitForExtraction(extractionWait))
 		status = http.StatusOK
 	}
-	res, err := d.Memory.Scope(devTenant, req.Subject).Remember(r.Context(), msgs, opts...)
+	res, err := scope.Remember(r.Context(), msgs, opts...)
 	if errors.Is(err, mnemo.ErrExtraction) {
 		// The episodes are stored: a 5xx would invite a retry that stores
 		// them again. 202 says the extraction did not end (docs/architecture.md §7).

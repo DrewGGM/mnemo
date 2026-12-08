@@ -41,11 +41,9 @@ func WithScope(ctx context.Context, pool *pgxpool.Pool, s Scope, fn func(pgx.Tx)
 }
 
 func withScope(ctx context.Context, pool *pgxpool.Pool, s Scope, fn func(pgx.Tx) error) error {
-	acquireCtx, cancel := context.WithTimeout(ctx, acquireTimeout)
-	conn, err := pool.Acquire(acquireCtx)
-	cancel()
+	conn, err := acquire(ctx, pool)
 	if err != nil {
-		return fmt.Errorf("acquire connection: %w", err)
+		return err
 	}
 	defer conn.Release()
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
@@ -54,6 +52,17 @@ func withScope(ctx context.Context, pool *pgxpool.Pool, s Scope, fn func(pgx.Tx)
 		}
 		return fn(tx)
 	})
+}
+
+// acquire takes a connection from pool, waiting at most acquireTimeout.
+func acquire(ctx context.Context, pool *pgxpool.Pool) (*pgxpool.Conn, error) {
+	acquireCtx, cancel := context.WithTimeout(ctx, acquireTimeout)
+	defer cancel()
+	conn, err := pool.Acquire(acquireCtx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire connection: %w", err)
+	}
+	return conn, nil
 }
 
 // unavailable reports whether err means the database could not serve the

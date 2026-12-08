@@ -36,15 +36,17 @@ func NewServer(deps Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("GET /readyz", readyz(deps.Ready))
-	mux.HandleFunc("POST /v1/episodes", loopbackOnly(deps.postEpisodes))
-	mux.HandleFunc("POST /v1/recall", loopbackOnly(deps.postRecall))
+	mux.HandleFunc("POST /v1/episodes", loopbackOnly(deps.Authenticate("write", deps.postEpisodes)))
+	mux.HandleFunc("POST /v1/recall", loopbackOnly(deps.Authenticate("read", deps.postRecall)))
+	mux.HandleFunc("GET /v1/facts/{id}", loopbackOnly(deps.Authenticate("read", deps.getFact)))
 	return mux
 }
 
-// loopbackOnly serves only requests whose Host names the loopback interface.
-// /v1 has no credential until T-012, and a web page that rebinds its own DNS
-// name to 127.0.0.1 is same-origin with the service but sends its own name as
-// Host (TH-3).
+// loopbackOnly serves only requests whose Host names the loopback interface:
+// a web page that rebinds its own DNS name to 127.0.0.1 is same-origin with
+// the service but sends its own name as Host (TH-3). The Bearer credential
+// also stops such a page, which cannot know the key; whether to keep this
+// rule or make the allowed hosts configurable is open (open-questions §3).
 func loopbackOnly(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopbackHost(r.Host) {

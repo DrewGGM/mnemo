@@ -93,6 +93,10 @@ WHERE tenant_id = $1 AND subject_id = $2 AND status = 'active' AND embedding IS 
 ORDER BY embedding <=> $3::vector, id
 LIMIT $4`
 
+const factByIDSQL = `
+SELECT id, statement, predicate, valid_from, valid_to, status, trust FROM facts
+WHERE tenant_id = $1 AND id = $2 AND ($3::text IS NULL OR subject_id = $3)`
+
 const factSourcesSQL = `
 SELECT fact_id, episode_id, session_id, seq, occurred_at, role FROM fact_sources
 WHERE tenant_id = $1 AND fact_id = ANY($2)
@@ -200,6 +204,35 @@ func SearchFactsByVector(ctx context.Context, pool *pgxpool.Pool, s Scope, query
 		return nil, fmt.Errorf("search facts by vector: %w", err)
 	}
 	return found, nil
+}
+
+// FactByID returns the fact id of tenantID with its sources, if it exists
+// and, with subjectID set, belongs to that subject. Its Score is zero.
+func FactByID(ctx context.Context, pool *pgxpool.Pool, tenantID [16]byte, subjectID *string, id [16]byte) (FoundFact, bool, error) {
+	s := Scope{TenantID: tenantID}
+	var found []FoundFact
+	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, factByIDSQL, tenantID, id, subjectID)
+		if err != nil {
+			return err
+		}
+		found, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (FoundFact, error) {
+			var f FoundFact
+			err := row.Scan(&f.ID, &f.Statement, &f.Predicate, &f.ValidFrom, &f.ValidTo, &f.Status, &f.Trust)
+			return f, err
+		})
+		if err != nil || len(found) == 0 {
+			return err
+		}
+		return attachSources(ctx, tx, s, found)
+	})
+	if err != nil {
+		return FoundFact{}, false, fmt.Errorf("fact by id: %w", err)
+	}
+	if len(found) == 0 {
+		return FoundFact{}, false, nil
+	}
+	return found[0], true, nil
 }
 
 func attachSources(ctx context.Context, tx pgx.Tx, s Scope, found []FoundFact) error {

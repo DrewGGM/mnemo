@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,9 +12,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/DrewGGM/mnemo"
@@ -30,10 +34,12 @@ const (
 	idleTimeout       = 120 * time.Second
 	shutdownTimeout   = 15 * time.Second
 	migrateTimeout    = 5 * time.Minute
+	adminTimeout      = 30 * time.Second
 )
 
 // adminURLVar is read here and never by config.Load, so serve and mcp cannot
 // see the credential of the role that bypasses row level security (ADR-0007).
+// migrate, tenant create and key create read it.
 const adminURLVar = "MNEMO_ADMIN_DATABASE_URL"
 
 // mcpSubjectVar names the subject whose memory `mnemo mcp` serves until a
@@ -44,28 +50,21 @@ const mcpSubjectVar = "MNEMO_MCP_SUBJECT"
 // one `mnemo mcp` serves until a credential names the tenant (T-029).
 var devTenant = [16]byte{15: 1}
 
-var errUsage = errors.New("usage: mnemo serve | mnemo migrate | mnemo mcp")
+var errUsage = errors.New("usage: mnemo serve | mnemo migrate | mnemo mcp | mnemo tenant create <name> | " +
+	"mnemo key create --tenant <id> --scopes <read,write,admin> [--subject <id>]")
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Getenv, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
 }
 
-func run(args []string, getenv func(string) string, logOut io.Writer) int {
+// run writes logs to logOut and the result of an admin subcommand, the
+// tenant identifier or the key, alone on stdout.
+func run(args []string, getenv func(string) string, stdout, logOut io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(logOut, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	err := errUsage
-	if len(args) == 1 {
-		switch args[0] {
-		case "serve":
-			err = runServe(ctx, getenv, logger)
-		case "migrate":
-			err = runMigrate(ctx, getenv, logger)
-		case "mcp":
-			err = runMCP(ctx, getenv, logger)
-		}
-	}
+	err := dispatch(ctx, args, getenv, stdout, logger)
 	switch {
 	case errors.Is(err, errUsage):
 		logger.Error(err.Error())
@@ -75,6 +74,66 @@ func run(args []string, getenv func(string) string, logOut io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func dispatch(ctx context.Context, args []string, getenv func(string) string, stdout io.Writer, logger *slog.Logger) error {
+	switch {
+	case slices.Equal(args, []string{"serve"}):
+		return runServe(ctx, getenv, logger)
+	case slices.Equal(args, []string{"migrate"}):
+		return runMigrate(ctx, getenv, logger)
+	case slices.Equal(args, []string{"mcp"}):
+		return runMCP(ctx, getenv, logger)
+	case len(args) == 3 && args[0] == "tenant" && args[1] == "create":
+		return runTenantCreate(ctx, getenv, stdout, args[2])
+	case len(args) >= 2 && args[0] == "key" && args[1] == "create":
+		return runKeyCreate(ctx, getenv, stdout, args[2:])
+	}
+	return errUsage
+}
+
+func runTenantCreate(ctx context.Context, getenv func(string) string, stdout io.Writer, name string) error {
+	adminURL := getenv(adminURLVar)
+	if adminURL == "" {
+		return errors.New(adminURLVar + " is required")
+	}
+	ctx, cancel := context.WithTimeout(ctx, adminTimeout)
+	defer cancel()
+	id, err := store.CreateTenant(ctx, adminURL, name)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, pgtype.UUID{Bytes: id, Valid: true})
+	return err
+}
+
+// runKeyCreate prints the key once; only its SHA-256 is stored.
+func runKeyCreate(ctx context.Context, getenv func(string) string, stdout io.Writer, args []string) error {
+	fs := flag.NewFlagSet("key create", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	tenant := fs.String("tenant", "", "tenant identifier")
+	scopes := fs.String("scopes", "", "comma-separated scopes")
+	var subject *string
+	fs.Func("subject", "the only subject the key reaches", func(s string) error { subject = &s; return nil })
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		return errUsage
+	}
+	var tenantID pgtype.UUID
+	if err := tenantID.Scan(*tenant); err != nil {
+		return fmt.Errorf("%w: --tenant is not a UUID", errUsage)
+	}
+	adminURL := getenv(adminURLVar)
+	if adminURL == "" {
+		return errors.New(adminURLVar + " is required")
+	}
+	ctx, cancel := context.WithTimeout(ctx, adminTimeout)
+	defer cancel()
+	key, err := store.CreateKey(ctx, adminURL, tenantID.Bytes, strings.Split(*scopes, ","), subject)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, key)
+	return err
 }
 
 func runMigrate(ctx context.Context, getenv func(string) string, logger *slog.Logger) error {
@@ -192,7 +251,7 @@ func serve(ctx context.Context, cfg config.Config, deps httpapi.Deps, logger *sl
 		return err
 	}
 	if !isLoopback(ln.Addr()) {
-		logger.Warn("listening on a non-loopback address, but /v1 has no authentication in this build: anyone who reaches this address can read and write the memory of every subject; publish it on loopback only, and terminate TLS in a proxy in front of mnemo", "addr", ln.Addr().String())
+		logger.Warn("listening on a non-loopback address over plain HTTP: API keys travel unencrypted unless a proxy in front of mnemo terminates TLS", "addr", ln.Addr().String())
 	}
 	srv := &http.Server{
 		Handler:           httpapi.NewServer(deps),

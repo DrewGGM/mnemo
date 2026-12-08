@@ -2,7 +2,7 @@
 
 Long-term memory for LLM agents, as a small Go library and a self-hostable service backed by PostgreSQL and nothing else.
 
-**Status: milestone M1 of [docs/plan](docs/plan/README.md) (does fact extraction pay off?).** The service stores messages as episodes and, when a chat model is configured, extracts append-only facts from them (`POST /v1/episodes?wait=true`). Recall searches episodes and facts by vector similarity over REST, and episodes over MCP (stdio). Chat and embedding models are reached through OpenAI-compatible adapters. The evaluation harness runs the baselines and mnemo with real reader and judge models, but the M1 run on 60 development questions has not finished, so every benchmark cell below still says "pending". Conflict resolution, hybrid retrieval, tenants and authentication are not built yet.
+**Status: milestone M2 of [docs/plan](docs/plan/README.md) (foundations); the M1 decision (does fact extraction pay off?) is deferred until its run on 60 questions finishes.** The service stores messages as episodes and, when a chat model is configured, extracts append-only facts from them (`POST /v1/episodes?wait=true`). Recall searches episodes and facts by vector similarity over REST, and episodes over MCP (stdio). Chat and embedding models are reached through OpenAI-compatible adapters. The evaluation harness runs the baselines and mnemo with real reader and judge models, but the M1 run on 60 development questions has not finished, so every benchmark cell below still says "pending". Every `/v1` request needs an API key, bound to a tenant whose rows PostgreSQL row-level security isolates. Conflict resolution and hybrid retrieval are not built yet.
 
 ## The problem
 
@@ -64,18 +64,20 @@ Details, diagrams, data model and API: [docs/architecture.md](docs/architecture.
 
 ## Running the service
 
-Requires Docker with Compose. The stack builds the image on first start (add `--build` after a change), starts PostgreSQL, applies the migrations and publishes the service on `127.0.0.1:8080`:
+Requires Docker with Compose. The stack builds the image on first start (add `--build` after a change), starts PostgreSQL, applies the migrations and publishes the service on `127.0.0.1:8080`. Tenants and API keys are created only by the admin subcommands, in a throwaway container of the `admin` service; the key is printed once and only its SHA-256 is stored:
 
 ```
 docker compose up -d --wait
 curl -fsS http://127.0.0.1:8080/readyz
-curl -fsS -X POST http://127.0.0.1:8080/v1/episodes -H 'Content-Type: application/json' -d '{"subject":"demo","session_id":"s-1","messages":[{"role":"user","content":"I moved to Medellin last spring"}]}'
-curl -fsS -X POST http://127.0.0.1:8080/v1/recall -H 'Content-Type: application/json' -d '{"subject":"demo","query":"where do I live?","max_tokens":500}'
+tenant="$(docker compose run --rm -T admin tenant create demo)"
+key="$(docker compose run --rm -T admin key create --tenant "$tenant" --scopes read,write)"
+curl -fsS -X POST http://127.0.0.1:8080/v1/episodes -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -d '{"subject":"demo","session_id":"s-1","messages":[{"role":"user","content":"I moved to Medellin last spring"}]}'
+curl -fsS -X POST http://127.0.0.1:8080/v1/recall -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -d '{"subject":"demo","query":"where do I live?","max_tokens":500}'
 ```
 
 The Compose service gets no model variables: it embeds with a deterministic fake meant for tests and does not extract facts. To use real models, run `mnemo serve` outside Compose with `MNEMO_LLM_*` and `MNEMO_EMBED_*` set (the variables are listed in [CONTRIBUTING.md](CONTRIBUTING.md) §2).
 
-`/v1` has no authentication yet: every request uses a development tenant, and the caller names the subject. It reads only `application/json` bodies sent to a loopback host name, which keeps web pages out, but any local process can read and write every subject. Do not publish the image or the port beyond loopback, and do not store real conversations in it, until credentials land (task T-012 of the plan). Commands for tests, linters and the harness are in [CONTRIBUTING.md](CONTRIBUTING.md) (Spanish).
+Every `/v1` route answers 401 without a valid `Authorization: Bearer` key and 403 when the key lacks the route's scope (`read`, `write` or `admin`). A key created with `--subject <id>` reaches only that subject. A fact of another tenant answers 404, exactly like one that does not exist. `/v1` also reads only `application/json` bodies sent to a loopback host name. The service speaks plain HTTP: beyond loopback, put a proxy that terminates TLS in front of it, or the keys travel unencrypted. Until task T-013 makes the allowed hosts configurable, that proxy must send mnemo a loopback `Host` (for example `127.0.0.1:8080`), or every `/v1` route answers 421. A leaked key is revoked by hand with SQL as `mnemo_admin`, as [CONTRIBUTING.md](CONTRIBUTING.md) §6 shows. `mnemo mcp` still serves the development tenant of the first migration, with the subject in `MNEMO_MCP_SUBJECT`, until MCP takes a key (task T-029 of the plan). Commands for tests, linters and the harness are in [CONTRIBUTING.md](CONTRIBUTING.md) (Spanish).
 
 ### Data sent to model providers
 

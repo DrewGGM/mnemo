@@ -16,9 +16,9 @@ type recallRequest struct {
 }
 
 type recallResponse struct {
-	Facts     []factJSON    `json:"facts"`
-	Episodes  []episodeJSON `json:"episodes"`
-	TimingsMS timingsJSON   `json:"timings_ms"`
+	Facts     []scoredFactJSON `json:"facts"`
+	Episodes  []episodeJSON    `json:"episodes"`
+	TimingsMS timingsJSON      `json:"timings_ms"`
 }
 
 type factJSON struct {
@@ -29,8 +29,14 @@ type factJSON struct {
 	ValidTo   *time.Time   `json:"valid_to"`
 	Status    string       `json:"status"`
 	Trust     string       `json:"trust"`
-	Score     float64      `json:"score"`
 	Sources   []sourceJSON `json:"sources"`
+}
+
+// scoredFactJSON is a fact of recall, which carries its similarity to the
+// query; GET /v1/facts/{id} has no query.
+type scoredFactJSON struct {
+	factJSON
+	Score float64 `json:"score"`
 }
 
 // sourceJSON has a null episode_id once the episode no longer exists
@@ -64,6 +70,10 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	scope := scopeFor(w, r, d.Memory, req.Subject)
+	if scope == nil {
+		return
+	}
 	var opts []mnemo.RecallOption
 	if req.MaxTokens != 0 {
 		opts = append(opts, mnemo.MaxTokens(req.MaxTokens))
@@ -75,7 +85,7 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 		}
 		opts = append(opts, mnemo.Sources(sources...))
 	}
-	res, err := d.Memory.Scope(devTenant, req.Subject).Recall(r.Context(), req.Query, opts...)
+	res, err := scope.Recall(r.Context(), req.Query, opts...)
 	if err != nil {
 		d.fail(w, r, err)
 		return
@@ -91,23 +101,27 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func factsJSON(facts []mnemo.Fact) []factJSON {
-	out := make([]factJSON, len(facts))
+func factsJSON(facts []mnemo.Fact) []scoredFactJSON {
+	out := make([]scoredFactJSON, len(facts))
 	for i, f := range facts {
-		sources := make([]sourceJSON, len(f.Sources))
-		for j, s := range f.Sources {
-			sources[j] = sourceJSON{SessionID: s.SessionID, Seq: s.Seq, OccurredAt: s.OccurredAt, Role: s.Role}
-			if s.EpisodeID != nil {
-				id := formatUUID(*s.EpisodeID)
-				sources[j].EpisodeID = &id
-			}
-		}
-		out[i] = factJSON{
-			ID: formatUUID(f.ID), Statement: f.Statement, Predicate: f.Predicate, ValidFrom: f.ValidFrom,
-			ValidTo: f.ValidTo, Status: f.Status, Trust: f.Trust, Score: f.Score, Sources: sources,
-		}
+		out[i] = scoredFactJSON{factJSON: toFactJSON(f), Score: f.Score}
 	}
 	return out
+}
+
+func toFactJSON(f mnemo.Fact) factJSON {
+	sources := make([]sourceJSON, len(f.Sources))
+	for i, s := range f.Sources {
+		sources[i] = sourceJSON{SessionID: s.SessionID, Seq: s.Seq, OccurredAt: s.OccurredAt, Role: s.Role}
+		if s.EpisodeID != nil {
+			id := formatUUID(*s.EpisodeID)
+			sources[i].EpisodeID = &id
+		}
+	}
+	return factJSON{
+		ID: formatUUID(f.ID), Statement: f.Statement, Predicate: f.Predicate, ValidFrom: f.ValidFrom,
+		ValidTo: f.ValidTo, Status: f.Status, Trust: f.Trust, Sources: sources,
+	}
 }
 
 func episodesJSON(eps []mnemo.Episode) []episodeJSON {

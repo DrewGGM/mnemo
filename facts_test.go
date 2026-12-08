@@ -15,6 +15,7 @@ import (
 
 	"github.com/DrewGGM/mnemo"
 	"github.com/DrewGGM/mnemo/internal/httpapi"
+	"github.com/DrewGGM/mnemo/internal/store"
 )
 
 // scriptedChat answers with its recorded responses in order and counts the
@@ -261,11 +262,17 @@ func postEpisodes(t *testing.T, mem *mnemo.Memory, subject, path string) *httpte
 	return rec
 }
 
-// jsonRequest is a JSON POST to path from loopback, as /v1 requires.
+// jsonRequest is a JSON POST to path from loopback, as /v1 requires, with a
+// read and write key of devTenant.
 func jsonRequest(t *testing.T, path, body string) *http.Request {
 	t.Helper()
+	key, err := store.CreateKey(t.Context(), testURL("MNEMO_TEST_ADMIN_DATABASE_URL", "mnemo_admin"), devTenant, []string{"read", "write"}, nil)
+	if err != nil {
+		t.Fatalf("CreateKey: %v", err)
+	}
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1:8080"+path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
 	return req
 }
 

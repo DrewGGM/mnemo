@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 )
@@ -22,7 +24,32 @@ func baseURL() string {
 	return "http://127.0.0.1:8080"
 }
 
-func postJSON(t *testing.T, path string, body, out any) int {
+// admin runs an admin subcommand in a throwaway container of the admin
+// service, the only one with the mnemo_admin credential, and returns what it
+// prints on stdout (ADR-0007, decision 16).
+func admin(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "docker", append([]string{"compose", "run", "--rm", "-T", "admin"}, args...)...)
+	cmd.Dir = "../.." // where docker-compose.yml is
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("docker compose run admin %s: %v\n%s", args[0], err, stderr.Bytes())
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// newKey creates a tenant of the test's own and a read and write key of it.
+func newKey(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	tenant := admin(t, "tenant", "create", "e2e-"+hex.EncodeToString(b))
+	return admin(t, "key", "create", "--tenant", tenant, "--scopes", "read,write")
+}
+
+func postJSON(t *testing.T, key, path string, body, out any) int {
 	t.Helper()
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -33,6 +60,9 @@ func postJSON(t *testing.T, path string, body, out any) int {
 		t.Fatalf("new request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -56,6 +86,7 @@ type recalled struct {
 }
 
 func TestSkeleton_RememberThenRecall(t *testing.T) {
+	key := newKey(t)
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	subject := "e2e-" + hex.EncodeToString(b)
@@ -68,13 +99,13 @@ func TestSkeleton_RememberThenRecall(t *testing.T) {
 	var written struct {
 		EpisodeIDs []string `json:"episode_ids"`
 	}
-	status := postJSON(t, "/v1/episodes", map[string]any{"subject": subject, "session_id": "s-1", "messages": msgs}, &written)
+	status := postJSON(t, key, "/v1/episodes", map[string]any{"subject": subject, "session_id": "s-1", "messages": msgs}, &written)
 	if status != http.StatusAccepted || len(written.EpisodeIDs) != len(contents) {
 		t.Fatalf("POST /v1/episodes = %d with %d ids, want 202 with %d", status, len(written.EpisodeIDs), len(contents))
 	}
 
 	var got recalled
-	status = postJSON(t, "/v1/recall", map[string]any{"subject": subject, "query": "moved to Medellin", "max_tokens": 500}, &got)
+	status = postJSON(t, key, "/v1/recall", map[string]any{"subject": subject, "query": "moved to Medellin", "max_tokens": 500}, &got)
 	if status != http.StatusOK || len(got.Episodes) != len(contents) {
 		t.Fatalf("POST /v1/recall = %d with %d episodes, want 200 with %d", status, len(got.Episodes), len(contents))
 	}
@@ -83,5 +114,17 @@ func TestSkeleton_RememberThenRecall(t *testing.T) {
 	}
 	if _, ok := got.TimingsMS["total"]; !ok {
 		t.Errorf("timings_ms = %v, want a total", got.TimingsMS)
+	}
+}
+
+func TestSkeleton_WithoutKeyReturns401(t *testing.T) {
+	var got struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	status := postJSON(t, "", "/v1/recall", map[string]any{"subject": "e2e", "query": "x"}, &got)
+	if status != http.StatusUnauthorized || got.Error.Code != "UNAUTHENTICATED" {
+		t.Errorf("POST /v1/recall without a key = %d %q, want 401 UNAUTHENTICATED", status, got.Error.Code)
 	}
 }

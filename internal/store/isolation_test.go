@@ -24,6 +24,7 @@ const nonSystem = `n.nspname NOT IN ('pg_catalog', 'information_schema')
 // approvedDefiners is the list of SECURITY DEFINER functions of ADR-0007,
 // decision 2. Changing it is changing that ADR.
 var approvedDefiners = []string{
+	"mnemo_claim_job()",
 	"mnemo_lookup_api_key(p_key_hash bytea)",
 }
 
@@ -41,6 +42,8 @@ var fixtures = []struct{ table, sql string }{
 		VALUES ($1, sha256(gen_random_uuid()::text::bytea), 'abcdef01', '{read}')`},
 	{"idempotency_keys", `INSERT INTO idempotency_keys (tenant_id, subject_id, key, request_hash, episode_ids)
 		VALUES ($1, 's', 'k', sha256('x'), '{}')`},
+	{"jobs", `INSERT INTO jobs (tenant_id, subject_id, kind, dedupe_key, payload)
+		VALUES ($1, 's', 'extract', 's-1:1-1', '{}')`},
 }
 
 // migratedDB is a freshly migrated database of the test's own, with a
@@ -387,5 +390,12 @@ func TestAppRole_NotOwnerNoBypass(t *testing.T) {
 	if got := queryStrings(t, admin, `SELECT p FROM unnest(array['UPDATE', 'DELETE']) AS p
 		WHERE has_table_privilege('mnemo_app', 'episodes', p)`); len(got) != 0 {
 		t.Errorf("mnemo_app holds %v on episodes, want neither", got)
+	}
+	// An embed job fills in a missing embedding, and nothing else of an
+	// episode changes (T-015).
+	if got := queryStrings(t, admin, `SELECT attname FROM pg_attribute
+		WHERE attrelid = 'episodes'::regclass AND attnum > 0 AND NOT attisdropped
+		AND has_column_privilege('mnemo_app', 'episodes', attname, 'UPDATE') ORDER BY 1`); !slices.Equal(got, []string{"embedding"}) {
+		t.Errorf("mnemo_app may update the episode columns %v, want only embedding", got)
 	}
 }

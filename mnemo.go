@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -20,12 +21,10 @@ import (
 // embedDim is fixed by the vector(1024) columns of the schema (ADR-0006).
 const embedDim = 1024
 
-// recallCandidates is the most candidates each source returns, and
-// extractContext the messages before a batch that the extractor sees
+// recallCandidates is the most candidates each source returns
 // (docs/architecture.md §9).
 const (
 	recallCandidates = 40
-	extractContext   = 4
 	defaultMaxTokens = 1500
 )
 
@@ -43,8 +42,8 @@ const maxMessages = 200
 // touching storage; the error text names the offending field.
 var ErrInvalidInput = errors.New("invalid input")
 
-// ErrExtraction reports that Remember stored the messages but could not
-// extract their facts; the episodes are kept and recallable.
+// ErrExtraction reports that Remember stored the messages but their
+// extraction job failed for good; the episodes are kept and recallable.
 var ErrExtraction = errors.New("fact extraction failed")
 
 // ErrUnavailable reports that the database could not be reached or did not
@@ -70,6 +69,9 @@ type Config struct {
 	// Embedder embeds episodes, facts and queries. Required; its Dim must
 	// be 1024.
 	Embedder Embedder
+	// Logger records what a caller does not see: the failed attempts of
+	// jobs and the writes stored without embeddings. Nil discards it.
+	Logger *slog.Logger
 }
 
 // Memory stores and recalls the memory of every tenant in one database.
@@ -77,6 +79,10 @@ type Memory struct {
 	pool     *pgxpool.Pool
 	chat     ChatModel
 	embedder Embedder
+	logger   *slog.Logger
+	// queued wakes the worker of this process when a write queues a job,
+	// and finished the writes waiting for a job when one changes state.
+	queued, finished signal
 }
 
 // Open returns a Memory over pool, a pool of the mnemo_app role on a
@@ -91,7 +97,11 @@ func Open(_ context.Context, pool *pgxpool.Pool, cfg Config) (*Memory, error) {
 	if dim := cfg.Embedder.Dim(); dim != embedDim {
 		return nil, fmt.Errorf("mnemo: embedder dimension is %d, the schema needs %d", dim, embedDim)
 	}
-	return &Memory{pool: pool, chat: cfg.Chat, embedder: cfg.Embedder}, nil
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &Memory{pool: pool, chat: cfg.Chat, embedder: cfg.Embedder, logger: logger}, nil
 }
 
 // Scope is the memory of one subject of one tenant.
@@ -135,7 +145,8 @@ func validRole(role string) bool {
 }
 
 // trustOf derives an episode's trust from its role: tool output and system
-// text may carry instructions planted by a third party (TH-3).
+// text may carry instructions planted by a third party (TH-3). A fact gets
+// the least trusted one of its episodes.
 func trustOf(role string) string {
 	switch role {
 	case "user", "assistant":

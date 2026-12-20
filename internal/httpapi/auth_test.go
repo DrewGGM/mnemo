@@ -50,6 +50,7 @@ var v1Routes = []struct{ method, path, body string }{
 	{http.MethodPost, "/v1/episodes", `{"subject":"s","session_id":"s-1","messages":[{"role":"user","content":"x","occurred_at":"2026-03-10T15:04:00Z"}]}`},
 	{http.MethodPost, "/v1/recall", `{"subject":"s","query":"x","max_tokens":100}`},
 	{http.MethodGet, "/v1/facts/0b5f3c1e-8a52-4f0e-9d61-3f1c2a7b9e40", ""},
+	{http.MethodGet, "/v1/jobs/0b5f3c1e-8a52-4f0e-9d61-3f1c2a7b9e40", ""},
 }
 
 // serveWith sends one request with the Authorization header given, if any,

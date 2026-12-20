@@ -199,17 +199,18 @@ func (c *countingChat) Complete(context.Context, mnemo.ChatRequest) (mnemo.ChatR
 	return mnemo.ChatResponse{Text: oneFact}, nil
 }
 
-// A replay with ?wait=true stores and extracts nothing, so it answers 202
-// with the original body: 200 would say this request extracted.
+// A replay with ?wait=true stores and queues nothing: it waits for the job
+// of the first request, and answers 200 with the original body once that
+// job is done.
 func TestFR2_ReplayDoesNotExtractAgain(t *testing.T) {
 	chat := &countingChat{}
 	s := newServer(t, chat)
-	key := storetest.Key(t, storetest.Tenant(t), "", "read", "write")
+	key := s.key(t, s.tenant(t), "", "read", "write")
 	subject := newSubject(t)
 	first := s.write(t, key, "k-1", twoMessages(subject, "Noted"), "?wait=true")
 	wantStatus(t, first, "first write with wait", http.StatusOK, "")
 	again := s.write(t, key, "k-1", twoMessages(subject, "Noted"), "?wait=true")
-	wantStatus(t, again, "replay with wait", http.StatusAccepted, "")
+	wantStatus(t, again, "replay with wait", http.StatusOK, "")
 	if again.Body.String() != first.Body.String() {
 		t.Errorf("replay body = %s, want %s", again.Body, first.Body)
 	}

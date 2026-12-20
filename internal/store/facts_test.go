@@ -42,11 +42,21 @@ func newFact(statement string, sources ...[16]byte) NewFact {
 
 func insertFacts(t *testing.T, pool *pgxpool.Pool, s Scope, facts ...NewFact) [][16]byte {
 	t.Helper()
-	ids, err := InsertFacts(t.Context(), pool, s, facts)
+	ids, err := tryInsertFacts(t, pool, s, facts)
 	if err != nil {
 		t.Fatalf("InsertFacts: %v", err)
 	}
 	return ids
+}
+
+// tryInsertFacts runs InsertFacts in a transaction of its own.
+func tryInsertFacts(t *testing.T, pool *pgxpool.Pool, s Scope, facts []NewFact) (ids [][16]byte, err error) {
+	t.Helper()
+	err = WithScope(t.Context(), pool, s, func(tx pgx.Tx) error {
+		ids, err = InsertFacts(t.Context(), tx, s, facts)
+		return err
+	})
+	return ids, err
 }
 
 // snapshot is the provenance of the episode that insertOne stores first.
@@ -143,7 +153,7 @@ func TestFacts_InsertRejectsSourceOfAnotherSubject(t *testing.T) {
 	foreign := insertOne(t, pool, devScope(t), "I moved to Medellin")
 	insertOne(t, pool, s, "I have a dog")
 
-	if _, err := InsertFacts(t.Context(), pool, s, []NewFact{newFact("The user lives in Medellin", foreign)}); err == nil {
+	if _, err := tryInsertFacts(t, pool, s, []NewFact{newFact("The user lives in Medellin", foreign)}); err == nil {
 		t.Fatal("InsertFacts with an episode of another subject succeeded, want an error")
 	}
 	found, err := SearchFactsByVector(t.Context(), pool, s, unitVector(0), 40)
@@ -159,7 +169,7 @@ func TestFacts_InsertRejectsFactWithoutSources(t *testing.T) {
 	pool, _ := factsDB(t)
 	s := devScope(t)
 	insertOne(t, pool, s, "I moved to Medellin")
-	if _, err := InsertFacts(t.Context(), pool, s, []NewFact{newFact("The user lives in Medellin")}); err == nil {
+	if _, err := tryInsertFacts(t, pool, s, []NewFact{newFact("The user lives in Medellin")}); err == nil {
 		t.Error("InsertFacts without sources succeeded, want an error")
 	}
 }
@@ -193,7 +203,7 @@ func TestFacts_ExtractionWindowKeepsPreviousEpisodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractionWindow: %v", err)
 	}
-	want := SessionEpisode{ID: batch, Seq: 6, Role: "user", Content: "six", OccurredAt: snapshot.OccurredAt}
+	want := SessionEpisode{ID: batch, Seq: 6, Role: "user", Content: "six", OccurredAt: snapshot.OccurredAt, Trust: "user"}
 	if len(got) != 1 || got[0] != want {
 		t.Errorf("batch = %+v, want [%+v]", got, want)
 	}

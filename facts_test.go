@@ -9,28 +9,43 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DrewGGM/mnemo"
 	"github.com/DrewGGM/mnemo/internal/httpapi"
 	"github.com/DrewGGM/mnemo/internal/store"
+	"github.com/DrewGGM/mnemo/internal/store/storetest"
 )
 
 // scriptedChat answers with its recorded responses in order and counts the
-// calls.
+// calls, which the worker makes from its own goroutine.
 type scriptedChat struct {
 	answers []string
-	calls   int
+	mu      sync.Mutex
+	n       int
 }
 
 func (c *scriptedChat) Complete(context.Context, mnemo.ChatRequest) (mnemo.ChatResponse, error) {
-	c.calls++
-	if c.calls > len(c.answers) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.n++
+	if c.n > len(c.answers) {
 		return mnemo.ChatResponse{}, errors.New("scriptedChat: no answer left")
 	}
-	return mnemo.ChatResponse{Text: c.answers[c.calls-1]}, nil
+	return mnemo.ChatResponse{Text: c.answers[c.n-1]}, nil
+}
+
+func (c *scriptedChat) calls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
 }
 
 const invalidAnswer = `{"facts": [`
@@ -107,8 +122,8 @@ func TestFR3_RememberStoresExtractedFactsWithSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Remember: %v", err)
 	}
-	if chat.calls != 1 {
-		t.Errorf("model called %d times for one batch, want 1", chat.calls)
+	if chat.calls() != 1 {
+		t.Errorf("model called %d times for one batch, want 1", chat.calls())
 	}
 	// The candidate with an unknown seq is dropped.
 	facts := recallFacts(t, s)
@@ -137,8 +152,8 @@ func TestFR3_RememberRetriesInvalidAnswer(t *testing.T) {
 	if _, err := rememberSession(t, s); err != nil {
 		t.Fatalf("Remember: %v", err)
 	}
-	if chat.calls != 2 {
-		t.Errorf("model called %d times, want 2", chat.calls)
+	if chat.calls() != 2 {
+		t.Errorf("model called %d times, want 2", chat.calls())
 	}
 	if facts := recallFacts(t, s); len(facts) != 1 {
 		t.Errorf("recalled %d facts, want the one of the second answer", len(facts))
@@ -147,20 +162,91 @@ func TestFR3_RememberRetriesInvalidAnswer(t *testing.T) {
 
 func TestFR3_RememberExtractionFailureKeepsEpisodes(t *testing.T) {
 	chat := &scriptedChat{answers: []string{invalidAnswer, invalidAnswer}}
-	s := openMemoryWithChat(t, chat).Scope(devTenant, newSubject(t))
-	res, err := rememberSession(t, s)
-	if !errors.Is(err, mnemo.ErrExtraction) {
-		t.Errorf("Remember = %v, want ErrExtraction", err)
-	}
-	if len(res.EpisodeIDs) != 2 {
-		t.Errorf("Remember returned %d episode ids, want the 2 stored", len(res.EpisodeIDs))
+	mem := openMemoryWithChat(t, chat)
+	s := mem.Scope(devTenant, newSubject(t))
+	// The wait ends before the retry of the failed attempt, 2 s after it.
+	res, err := s.Remember(t.Context(), messages("I moved to Medellin", "I work as a nurse"),
+		mnemo.WithSession("s-1"), mnemo.WaitForExtraction(1500*time.Millisecond))
+	if err != nil || res.ExtractionDone || len(res.EpisodeIDs) != 2 || res.JobID == nil {
+		t.Fatalf("Remember = %+v, %v; want the 2 episodes, the job and the extraction not done", res, err)
 	}
 	if got := recall(t, s, "Medellin"); len(got) != 2 {
-		t.Errorf("recalled %d episodes after the failed extraction, want 2", len(got))
+		t.Errorf("recalled %d episodes after the failed attempt, want 2", len(got))
 	}
 	if facts := recallFacts(t, s); len(facts) != 0 {
 		t.Errorf("recalled %d facts, want 0", len(facts))
 	}
+	job, err := mem.Job(t.Context(), mnemo.Principal{TenantID: devTenant}, *res.JobID)
+	if err != nil || job.Status != "queued" || job.Attempts != 1 || job.Error != "the extraction failed" {
+		t.Errorf("job = %+v, %v; want queued for a retry after 1 attempt, with the stage that failed", job, err)
+	}
+}
+
+// A job that failed for good makes the write that waits for it return
+// ErrExtraction, also when the write repeats one with its idempotency key.
+func TestFR3_RememberReportsAFailedExtractionJob(t *testing.T) {
+	mem := openQueue(t, &scriptedChat{})
+	s := mem.Scope(devTenant, newSubject(t))
+	msgs := messages("I moved to Medellin")
+	first, err := s.Remember(t.Context(), msgs, mnemo.WithIdempotencyKey("k-1"))
+	if err != nil || first.JobID == nil {
+		t.Fatalf("Remember = %+v, %v; want a queued job", first, err)
+	}
+	storetest.AsAdminIn(t, mem.adminURL, "UPDATE jobs SET status = 'failed', attempts = 5, error = 'the extraction failed' WHERE id = $1", *first.JobID)
+	again, err := s.Remember(t.Context(), msgs, mnemo.WithIdempotencyKey("k-1"), mnemo.WaitForExtraction(time.Minute))
+	if !errors.Is(err, mnemo.ErrExtraction) || again.ExtractionDone || !slices.Equal(again.EpisodeIDs, first.EpisodeIDs) {
+		t.Errorf("repeated Remember = %+v, %v; want the first's episodes and ErrExtraction", again, err)
+	}
+}
+
+// When the embedder fails, the write stores its episodes without
+// embeddings and queues their embedding (TestJobs_EmbedFillsMissingVectors
+// runs that job).
+func TestFR1_EmbedderFailureStoresEpisodesWithoutVectors(t *testing.T) {
+	appURL, adminURL := storetest.IsolatedDB(t)
+	pool, err := pgxpool.New(t.Context(), appURL)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	mem, err := mnemo.Open(t.Context(), pool, mnemo.Config{Embedder: failingEmbedder{}})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	subject := newSubject(t)
+	res, err := mem.Scope(devTenant, subject).Remember(t.Context(), messages("I moved to Medellin", "I work as a nurse"), mnemo.WithSession("s-1"))
+	if err != nil || len(res.EpisodeIDs) != 2 {
+		t.Fatalf("Remember with a failing embedder = %+v, %v; want the 2 episodes stored", res, err)
+	}
+	if n := countAsAdmin(t, adminURL, "SELECT count(*) FROM episodes WHERE subject_id = $1 AND embedding IS NULL", subject); n != 2 {
+		t.Errorf("%d episodes without embedding, want 2", n)
+	}
+	if n := countAsAdmin(t, adminURL, "SELECT count(*) FROM jobs WHERE subject_id = $1 AND kind = 'embed' AND status = 'queued'", subject); n != 1 {
+		t.Errorf("%d queued embed jobs, want 1", n)
+	}
+}
+
+// failingEmbedder fails every call.
+type failingEmbedder struct{}
+
+func (failingEmbedder) Embed(context.Context, []string) ([][]float32, mnemo.Usage, error) {
+	return nil, mnemo.Usage{}, errors.New("embedder down")
+}
+
+func (failingEmbedder) Dim() int { return 1024 }
+
+func countAsAdmin(t *testing.T, adminURL, sql string, args ...any) int {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), adminURL)
+	if err != nil {
+		t.Fatalf("connect as mnemo_admin: %v", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	var n int
+	if err := conn.QueryRow(t.Context(), sql, args...).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	return n
 }
 
 func TestFR3_FactTrustIsTheLeastTrustedSource(t *testing.T) {
@@ -180,12 +266,15 @@ func TestFR3_FactTrustIsTheLeastTrustedSource(t *testing.T) {
 	}
 }
 
-func TestFR3_RememberWithoutWaitDoesNotExtract(t *testing.T) {
-	chat := &scriptedChat{}
-	s := openMemoryWithChat(t, chat).Scope(devTenant, newSubject(t))
-	remember(t, s, "s-1", "I moved to Medellin")
-	if chat.calls != 0 {
-		t.Errorf("model called %d times without WaitForExtraction, want 0", chat.calls)
+func TestFR1_RememberWithoutWaitReturnsBeforeExtraction(t *testing.T) {
+	mem := openQueue(t, &scriptedChat{})
+	res, err := mem.Scope(devTenant, newSubject(t)).Remember(t.Context(), messages("I moved to Medellin"))
+	if err != nil || res.JobID == nil || res.ExtractionDone {
+		t.Fatalf("Remember = %+v, %v; want the episode and its extraction job, not done", res, err)
+	}
+	job, err := mem.Job(t.Context(), mnemo.Principal{TenantID: devTenant}, *res.JobID)
+	if err != nil || job.Kind != "extract" || job.Status != "queued" || job.Attempts != 0 {
+		t.Errorf("job = %+v, %v; want a queued extract job", job, err)
 	}
 }
 
@@ -212,10 +301,10 @@ type recallResponse struct {
 	Episodes []json.RawMessage `json:"episodes"`
 }
 
-func postRecall(t *testing.T, mem *mnemo.Memory, body string) recallResponse {
+func postRecall(t *testing.T, mem extracting, body string) recallResponse {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	httpapi.NewServer(httpapi.Deps{Memory: mem}).ServeHTTP(rec, jsonRequest(t, "/v1/recall", body))
+	httpapi.NewServer(httpapi.Deps{Memory: mem.Memory}).ServeHTTP(rec, jsonRequest(t, mem.adminURL, "/v1/recall", body))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
 	}
@@ -252,21 +341,25 @@ func TestFacts_RecallOverHTTPReturnsFacts(t *testing.T) {
 
 // postEpisodes stores two user messages of session s-1 over HTTP at path and
 // returns the response.
-func postEpisodes(t *testing.T, mem *mnemo.Memory, subject, path string) *httptest.ResponseRecorder {
+func postEpisodes(t *testing.T, mem extracting, subject, path string, header ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := `{"subject":"` + subject + `","session_id":"s-1","messages":[` +
 		`{"role":"user","content":"I moved to Medellin","occurred_at":"2026-08-02T09:30:00Z"},` +
 		`{"role":"user","content":"I started working as a nurse","occurred_at":"2026-08-02T09:31:00Z"}]}`
 	rec := httptest.NewRecorder()
-	httpapi.NewServer(httpapi.Deps{Memory: mem}).ServeHTTP(rec, jsonRequest(t, path, body))
+	req := jsonRequest(t, mem.adminURL, path, body)
+	for i := 0; i+1 < len(header); i += 2 {
+		req.Header.Set(header[i], header[i+1])
+	}
+	httpapi.NewServer(httpapi.Deps{Memory: mem.Memory}).ServeHTTP(rec, req)
 	return rec
 }
 
 // jsonRequest is a JSON POST to path with a read and write key of
-// devTenant.
-func jsonRequest(t *testing.T, path, body string) *http.Request {
+// devTenant in the database of adminURL.
+func jsonRequest(t *testing.T, adminURL, path, body string) *http.Request {
 	t.Helper()
-	key, err := store.CreateKey(t.Context(), testURL("MNEMO_TEST_ADMIN_DATABASE_URL", "mnemo_admin"), devTenant, []string{"read", "write"}, nil)
+	key, err := store.CreateKey(t.Context(), adminURL, devTenant, []string{"read", "write"}, nil)
 	if err != nil {
 		t.Fatalf("CreateKey: %v", err)
 	}
@@ -283,39 +376,36 @@ func TestFR3_PostEpisodesWithWaitExtracts(t *testing.T) {
 	if status := postEpisodes(t, mem, subject, "/v1/episodes?wait=true").Code; status != http.StatusOK {
 		t.Fatalf("POST /v1/episodes?wait=true status = %d, want 200", status)
 	}
-	if chat.calls != 1 {
-		t.Errorf("extractor calls = %d, want 1", chat.calls)
+	if chat.calls() != 1 {
+		t.Errorf("extractor calls = %d, want 1", chat.calls())
 	}
 	if facts := recallFacts(t, mem.Scope(devTenant, subject)); len(facts) != 1 {
 		t.Errorf("recall returned %d facts, want 1", len(facts))
 	}
 }
 
-func TestFR3_PostEpisodesWithoutWaitDoesNotExtract(t *testing.T) {
-	chat := &scriptedChat{}
-	mem := openMemoryWithChat(t, chat)
-	if status := postEpisodes(t, mem, newSubject(t), "/v1/episodes").Code; status != http.StatusAccepted {
-		t.Fatalf("POST /v1/episodes status = %d, want 202", status)
-	}
-	if chat.calls != 0 {
-		t.Errorf("extractor calls = %d, want 0", chat.calls)
+func TestFR1_PostEpisodesWithoutWaitAnswersBeforeExtraction(t *testing.T) {
+	mem := openQueue(t, &scriptedChat{})
+	rec := postEpisodes(t, mem, newSubject(t), "/v1/episodes")
+	if rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"job_id":"`) {
+		t.Fatalf("POST /v1/episodes = %d %s, want 202 with the job_id", rec.Code, rec.Body)
 	}
 }
 
 func TestFR3_PostEpisodesWithWaitAnswers202WhenExtractionFails(t *testing.T) {
-	chat := &scriptedChat{}
-	mem := openMemoryWithChat(t, chat)
-	rec := postEpisodes(t, mem, newSubject(t), "/v1/episodes?wait=true")
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("POST /v1/episodes?wait=true with a failing extractor: status = %d, want 202", rec.Code)
-	}
+	mem := openQueue(t, &scriptedChat{})
+	subject := newSubject(t)
+	first := postEpisodes(t, mem, subject, "/v1/episodes", "Idempotency-Key", "k-1")
 	var got struct {
 		EpisodeIDs []string `json:"episode_ids"`
+		JobID      string   `json:"job_id"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.EpisodeIDs) != 2 {
-		t.Errorf("body = %s, want the 2 stored episode_ids", rec.Body.Bytes())
+	if err := json.Unmarshal(first.Body.Bytes(), &got); err != nil || len(got.EpisodeIDs) != 2 || got.JobID == "" {
+		t.Fatalf("body = %s, want the 2 stored episode_ids and the job_id", first.Body.Bytes())
 	}
-	if chat.calls != 1 {
-		t.Errorf("extractor calls = %d, want 1", chat.calls)
+	storetest.AsAdminIn(t, mem.adminURL, "UPDATE jobs SET status = 'failed', attempts = 5, error = 'the extraction failed' WHERE id = $1::uuid", got.JobID)
+	rec := postEpisodes(t, mem, subject, "/v1/episodes?wait=true", "Idempotency-Key", "k-1")
+	if rec.Code != http.StatusAccepted || rec.Body.String() != first.Body.String() {
+		t.Errorf("POST /v1/episodes?wait=true after the job failed = %d %s, want 202 with the original body %s", rec.Code, rec.Body, first.Body)
 	}
 }

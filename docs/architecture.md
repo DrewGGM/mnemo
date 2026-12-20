@@ -1,6 +1,6 @@
 # mnemo — arquitectura
 
-Estado: aceptada para implementación · Última revisión: 2026-12-20 (T-013: sin regla de `Host` y límites de tasa en §7)
+Estado: aceptada para implementación · Última revisión: 2026-12-20 (T-015: cola de trabajos en §5, §6 y §7)
 
 Requisitos en [prd.md](prd.md). Decisiones irreversibles en [adr/](adr/README.md).
 
@@ -198,7 +198,7 @@ Transiciones prohibidas, con prueba: `superseded → active`, `retracted → act
 | `internal/retrieve` | **Núcleo puro**: fusión RRF, filtros temporales, ensamblado del contexto | `FuseRRF`, `FilterAsOf`, `Assemble` |
 | `internal/policy` | **Núcleo puro**: puntuación de decaimiento, selección de duplicados | `DecayScore`, `MergeGroups` |
 | `internal/provider` | Adaptadores HTTP de chat, embeddings y reranker; tiempos límite, reintentos, consumo | Interfaces `ChatModel`, `Embedder`, `Reranker` |
-| `internal/jobs` | Cola en PostgreSQL y bucle del trabajador | `Enqueue`, `Run` |
+| `internal/jobs` | Bucle del trabajador y manejadores de la cola en PostgreSQL (el SQL de la cola está en `internal/store`) | `Worker.Run`, `Extract`, `EmbedEpisodes` |
 | `internal/httpapi` | Rutas, autenticación, validación, sobre de error, límites de tasa | Solo traduce HTTP ↔ `mnemo` |
 | `internal/mcpserver` | Definición de las cuatro herramientas y su transporte | Solo traduce MCP ↔ `mnemo` |
 | `cmd/mnemo` | Composición: configuración, subcomandos `serve`, `mcp`, `migrate`, `tenant`, `key` | — |
@@ -361,7 +361,7 @@ Consistencia fuerte dentro de PostgreSQL; nada eventual salvo la extracción, qu
 
 | Operación mutante | Clave | Almacén | TTL | Repetición | En curso |
 |---|---|---|---|---|---|
-| `POST /v1/episodes` | Cabecera `Idempotency-Key` (opcional) y la clave natural `(tenant, subject, session_id, seq)`, que protege al cliente que envía `seq` en sus mensajes: es opcional y, sin él, el servidor numera tras el último episodio de la sesión (T-014) | `idempotency_keys`, escrita en la misma transacción que los episodios | 24 h | Misma clave y cuerpo, comparados por el SHA-256 de su forma canónica (claves en orden fijo, horas en UTC) → el cuerpo de la respuesta original, rehecho con los identificadores guardados, con 202. Misma clave, otro cuerpo → 409 `IDEMPOTENCY_CONFLICT`. Mismo `(session_id, seq)` con otro contenido → 409 `EPISODE_CONFLICT` | La segunda petición espera el bloqueo de fila y recibe la respuesta rehecha con los identificadores de la primera; con `?wait=true` responde 202, porque no vuelve a extraer |
+| `POST /v1/episodes` | Cabecera `Idempotency-Key` (opcional) y la clave natural `(tenant, subject, session_id, seq)`, que protege al cliente que envía `seq` en sus mensajes: es opcional y, sin él, el servidor numera tras el último episodio de la sesión (T-014) | `idempotency_keys`, escrita en la misma transacción que los episodios | 24 h | Misma clave y cuerpo, comparados por el SHA-256 de su forma canónica (claves en orden fijo, horas en UTC) → el cuerpo de la respuesta original, rehecho con los identificadores guardados, con 202 (200 con `?wait=true` si su trabajo terminó bien). Misma clave, otro cuerpo → 409 `IDEMPOTENCY_CONFLICT`. Mismo `(session_id, seq)` con otro contenido → 409 `EPISODE_CONFLICT` | La segunda petición espera el bloqueo de fila y recibe la respuesta rehecha con los identificadores y el `job_id` de la primera; no encola nada, y con `?wait=true` espera al trabajo de la primera y responde 200 si termina bien (T-015) |
 | Trabajo `extract` | `dedupe_key = session_id:seq_desde-seq_hasta`, única por sujeto | `jobs` (único por `tenant_id, subject_id, kind, dedupe_key`) | permanente | Reejecutar produce las mismas transiciones o `duplicate`; nunca un segundo hecho activo (I3) | `FOR UPDATE SKIP LOCKED` |
 | `POST …/consolidate`, `POST …/forget` | `dedupe_key = fecha UTC`, única por sujeto | `jobs` | 24 h | Devuelve el trabajo existente | idem |
 | `DELETE /v1/subjects/{id}` | El propio sujeto | `subjects.purged_at` | permanente | Idempotente: la segunda llamada con una credencial del inquilino no ligada a sujeto devuelve el recibo con ceros; la credencial ligada al sujeto purgado ya no existe y recibe 401 (ADR-0007, decisión 10) | La marca `purged_at` hace fallar cualquier escritura tardía |
@@ -379,7 +379,7 @@ REST con JSON bajo `/v1`, contrato primero en `api/openapi.yaml`. Autenticación
 
 | Método y ruta | Ámbito | Qué hace | Respuestas |
 |---|---|---|---|
-| `POST /v1/episodes` | write | Guarda mensajes de un sujeto y encola la extracción. `?wait=true` espera al trabajo (máx. 60 s) | 202 · 200 con `wait` · 409 · 413 · 422 |
+| `POST /v1/episodes` | write | Guarda mensajes de un sujeto y encola la extracción (`job_id`). `?wait=true` espera al trabajo (máx. 60 s); si falla del todo o no termina, 202 | 202 · 200 con `wait` · 409 · 413 · 422 |
 | `POST /v1/recall` | read | Recupera memoria para una consulta | 200 |
 | `GET /v1/subjects/{subject}/facts` | read | Lista hechos; filtros `status`, `entity`, `as_of`; paginación por cursor | 200 |
 | `GET /v1/subjects/{subject}/timeline?entity=` | read | Cadena de hechos de una entidad ordenada por validez | 200 |

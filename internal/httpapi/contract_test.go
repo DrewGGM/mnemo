@@ -23,7 +23,6 @@ import (
 // task that serves it. The list is empty when M3 closes (T-031).
 var pendingRoutes = map[string]string{
 	"GET /metrics":                            "T-016",
-	"GET /v1/jobs/{id}":                       "T-015",
 	"GET /v1/usage":                           "T-016",
 	"GET /v1/subjects/{subject}/facts":        "T-020",
 	"GET /v1/subjects/{subject}/timeline":     "T-020",

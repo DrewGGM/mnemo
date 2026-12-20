@@ -9,7 +9,7 @@ import (
 	"github.com/DrewGGM/mnemo"
 )
 
-// extractionWait is the longest ?wait=true waits for the extraction
+// extractionWait is the longest ?wait=true waits for the extraction job
 // (docs/architecture.md §7).
 const extractionWait = 60 * time.Second
 
@@ -29,6 +29,7 @@ type messageJSON struct {
 
 type episodesResponse struct {
 	EpisodeIDs []string `json:"episode_ids"`
+	JobID      string   `json:"job_id,omitempty"`
 }
 
 func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
@@ -44,28 +45,31 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 	if scope == nil {
 		return
 	}
-	res, err := scope.Remember(r.Context(), toMessages(req), rememberOptions(r, req)...)
+	res, err := scope.Remember(r.Context(), toMessages(req), d.rememberOptions(r, req)...)
 	if errors.Is(err, mnemo.ErrExtraction) {
 		// The episodes are stored: a 5xx would invite a retry that stores
-		// them again. 202 says the extraction did not end (docs/architecture.md §7).
-		d.Logger.Error("extraction failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		// them again. 202 says the extraction is not done, and the job
+		// says why (docs/architecture.md §7).
+		d.Logger.Warn("extraction failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		err = nil
 	}
 	if err != nil {
 		d.fail(w, r, err)
 		return
 	}
-	ids := make([]string, len(res.EpisodeIDs))
+	body := episodesResponse{EpisodeIDs: make([]string, len(res.EpisodeIDs))}
 	for i, id := range res.EpisodeIDs {
-		ids[i] = formatUUID(id)
+		body.EpisodeIDs[i] = formatUUID(id)
 	}
-	// 200 only when nothing this request stored is left to extract: a
-	// repeated one stores nothing, so it answers 202 even with ?wait=true.
+	if res.JobID != nil {
+		body.JobID = formatUUID(*res.JobID)
+	}
+	// 200 only with ?wait=true and the extraction over.
 	status := http.StatusAccepted
 	if res.ExtractionDone {
 		status = http.StatusOK
 	}
-	d.respond(w, r, status, episodesResponse{EpisodeIDs: ids})
+	d.respond(w, r, status, body)
 }
 
 func toMessages(req episodesRequest) []mnemo.Message {
@@ -79,13 +83,13 @@ func toMessages(req episodesRequest) []mnemo.Message {
 	return msgs
 }
 
-func rememberOptions(r *http.Request, req episodesRequest) []mnemo.RememberOption {
+func (d Deps) rememberOptions(r *http.Request, req episodesRequest) []mnemo.RememberOption {
 	opts := []mnemo.RememberOption{mnemo.WithSession(req.SessionID)}
 	if key := r.Header.Get("Idempotency-Key"); key != "" {
 		opts = append(opts, mnemo.WithIdempotencyKey(key))
 	}
 	if r.URL.Query().Get("wait") == "true" {
-		opts = append(opts, mnemo.WaitForExtraction(extractionWait))
+		opts = append(opts, mnemo.WaitForExtraction(d.extractionWait))
 	}
 	return opts
 }

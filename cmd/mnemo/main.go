@@ -173,10 +173,25 @@ func runServe(ctx context.Context, getenv func(string) string, logger *slog.Logg
 	if err != nil {
 		return err
 	}
-	mem, err := mnemo.Open(ctx, pool, mnemo.Config{Chat: chat, Embedder: embedder})
+	mem, err := mnemo.Open(ctx, pool, mnemo.Config{Chat: chat, Embedder: embedder, Logger: logger})
 	if err != nil {
 		return err
 	}
+	// The worker runs the jobs that writes queue, in this process
+	// (ADR-0005). It stops after the HTTP server, whose requests with
+	// ?wait=true wait for its jobs, and before the pool closes.
+	workerCtx, stopWorker := context.WithCancel(context.WithoutCancel(ctx))
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		if err := mem.RunWorker(workerCtx); err != nil {
+			logger.Error("worker stopped", "error", err)
+		}
+	}()
+	defer func() {
+		stopWorker()
+		<-workerDone
+	}()
 	return serve(ctx, cfg, httpapi.Deps{Ready: readiness(func(ctx context.Context) error { return store.Ready(ctx, pool) }, logger), Memory: mem, Logger: logger}, logger)
 }
 

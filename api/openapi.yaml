@@ -38,13 +38,13 @@
         "summary": "Store messages of a subject as episodes and queue their extraction",
         "x-mnemo-scope": "write",
         "parameters": [
-          {"name": "wait", "in": "query", "description": "true waits up to 60 s for the extraction", "schema": {"type": "boolean"}},
-          {"name": "Idempotency-Key", "in": "header", "description": "At most 256 bytes. Repeated within 24 hours with the same body, the request gets the original body, with 202, and stores nothing; with another body, 409 IDEMPOTENCY_CONFLICT", "schema": {"type": "string"}}
+          {"name": "wait", "in": "query", "description": "true waits up to 60 s for the extraction job of the episodes, also when the request repeats one with its Idempotency-Key", "schema": {"type": "boolean"}},
+          {"name": "Idempotency-Key", "in": "header", "description": "At most 256 bytes. Repeated within 24 hours with the same body, the request gets the original body, with 202 or, with wait=true and its extraction done, 200, and stores nothing; with another body, 409 IDEMPOTENCY_CONFLICT", "schema": {"type": "string"}}
         ],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesRequest"}}}},
         "responses": {
-          "200": {"description": "Stored, and with wait=true nothing this request stored is left to extract", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
-          "202": {"description": "Stored; the extraction is queued or did not end, or the request repeats one already stored and extracts nothing", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
+          "200": {"description": "Stored, and with wait=true the extraction job is done, or the request stored episodes and the service extracts no facts", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
+          "202": {"description": "Stored; the extraction job is queued, did not end within the wait or failed, or the request repeats one and has no job to wait for", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
           "401": {"$ref": "#/components/responses/Unauthenticated"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "409": {"$ref": "#/components/responses/Conflict"},
@@ -238,7 +238,6 @@
     },
     "/v1/jobs/{id}": {
       "get": {
-        "x-mnemo-task": "T-015",
         "summary": "The state and result of a job",
         "x-mnemo-scope": "read",
         "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
@@ -342,7 +341,7 @@
         "required": ["episode_ids"],
         "properties": {
           "episode_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}},
-          "job_id": {"type": "string", "format": "uuid", "x-mnemo-task": "T-015"}
+          "job_id": {"type": "string", "format": "uuid", "description": "The extraction job of the stored episodes; absent when none was queued, as when the service extracts no facts"}
         }
       },
       "RecallRequest": {
@@ -451,8 +450,8 @@
           "kind": {"type": "string", "enum": ["extract", "embed", "consolidate", "forget", "purge"]},
           "status": {"type": "string", "enum": ["queued", "running", "done", "failed", "cancelled"]},
           "attempts": {"type": "integer"},
-          "error": {"type": ["string", "null"]},
-          "result": {},
+          "error": {"type": ["string", "null"], "description": "Which stage of the last failed attempt failed, or abandoned; null after a success"},
+          "result": {"description": "What the job returned when done, such as {\"facts\": 2}; null until then"},
           "created_at": {"type": "string", "format": "date-time"},
           "finished_at": {"type": ["string", "null"], "format": "date-time"}
         }

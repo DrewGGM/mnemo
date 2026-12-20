@@ -16,6 +16,7 @@ import (
 
 	"github.com/DrewGGM/mnemo"
 	"github.com/DrewGGM/mnemo/internal/store"
+	"github.com/DrewGGM/mnemo/internal/store/storetest"
 )
 
 // devTenant is the tenant that 0001_init.sql inserts; each test isolates
@@ -44,18 +45,52 @@ var migrateOnce = sync.OnceValue(func() error {
 	return store.Migrate(context.Background(), testURL("MNEMO_TEST_ADMIN_DATABASE_URL", "mnemo_admin"))
 })
 
+// openMemory opens a Memory over the shared database that keeps episodes
+// only: without a ChatModel its writes queue no job.
 func openMemory(t *testing.T) *mnemo.Memory {
-	t.Helper()
-	return openMemoryWithChat(t, nil)
-}
-
-// openMemoryWithChat opens a Memory that extracts facts with chat.
-func openMemoryWithChat(t *testing.T, chat mnemo.ChatModel) *mnemo.Memory {
 	t.Helper()
 	if err := migrateOnce(); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
-	pool, err := pgxpool.New(t.Context(), testURL("MNEMO_TEST_DATABASE_URL", "mnemo_app"))
+	return openOn(t, testURL("MNEMO_TEST_DATABASE_URL", "mnemo_app"), nil)
+}
+
+// extracting is a Memory that extracts facts, over a database of its own,
+// adminURL, in which its worker runs the jobs: the worker claims jobs of
+// every tenant of its database (ADR-0007, decision 2).
+type extracting struct {
+	*mnemo.Memory
+	adminURL string
+}
+
+// openMemoryWithChat opens a Memory that extracts facts with chat and runs
+// its worker until the test ends.
+func openMemoryWithChat(t *testing.T, chat mnemo.ChatModel) extracting {
+	t.Helper()
+	mem := openQueue(t, chat)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = mem.RunWorker(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+	return mem
+}
+
+// openQueue is openMemoryWithChat without the worker: the jobs stay queued.
+func openQueue(t *testing.T, chat mnemo.ChatModel) extracting {
+	t.Helper()
+	appURL, adminURL := storetest.IsolatedDB(t)
+	return extracting{Memory: openOn(t, appURL, chat), adminURL: adminURL}
+}
+
+func openOn(t *testing.T, appURL string, chat mnemo.ChatModel) *mnemo.Memory {
+	t.Helper()
+	pool, err := pgxpool.New(t.Context(), appURL)
 	if err != nil {
 		t.Fatalf("pgxpool.New: %v", err)
 	}

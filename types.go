@@ -21,11 +21,13 @@ type Message struct {
 // call, in their order, whether this call or an earlier one stored them.
 type RememberResult struct {
 	EpisodeIDs [][16]byte
-	// ExtractionDone reports, with WaitForExtraction, that nothing this call
-	// stored is left to extract: it extracted those episodes, or there is no
-	// ChatModel to extract with. A repeated call stores nothing and reports
-	// false, because it cannot tell whether the first call's extraction
-	// succeeded.
+	// JobID is the extraction job of the episodes this call stored or, for
+	// a call repeated with its idempotency key, of those the first stored;
+	// nil if none was queued.
+	JobID *[16]byte
+	// ExtractionDone reports, with WaitForExtraction, that the extraction is
+	// over: the job of JobID is done, or this call stored episodes and there
+	// is no ChatModel to extract them with.
 	ExtractionDone bool
 }
 
@@ -108,9 +110,9 @@ func WithIdempotencyKey(key string) RememberOption {
 	return func(o *rememberOptions) { o.idempotencyKey = key }
 }
 
-// WaitForExtraction extracts facts from the stored messages before Remember
-// returns, waiting at most d. A negative d is invalid input and zero turns
-// it off; without a ChatModel in Config it has no effect.
+// WaitForExtraction makes Remember wait at most d for the extraction job
+// of the messages before it returns. A negative d is invalid input and zero
+// turns it off; without a ChatModel in Config there is no job to wait for.
 func WaitForExtraction(d time.Duration) RememberOption {
 	return func(o *rememberOptions) { o.extractWait = d }
 }

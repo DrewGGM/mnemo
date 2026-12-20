@@ -33,7 +33,12 @@ type Scope struct {
 // tenant for that transaction only. It commits when fn returns nil and rolls
 // back otherwise.
 func WithScope(ctx context.Context, pool *pgxpool.Pool, s Scope, fn func(pgx.Tx) error) error {
-	err := withScope(ctx, pool, s, fn)
+	return wrapUnavailable(withScope(ctx, pool, s, fn))
+}
+
+// wrapUnavailable wraps err in ErrUnavailable if the database could not
+// serve the statement in time.
+func wrapUnavailable(err error) error {
 	if err != nil && unavailable(err) {
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}

@@ -28,6 +28,8 @@ type Deps struct {
 	// now their clock, time.Now unless a test stops it.
 	keys, failures *limiter
 	now            func() time.Time
+	// extractionWait is extractionWait unless a test shortens it.
+	extractionWait time.Duration
 }
 
 // NewServer returns the handler for every route of the service.
@@ -37,6 +39,9 @@ func NewServer(deps Deps) http.Handler {
 	}
 	if deps.now == nil {
 		deps.now = time.Now
+	}
+	if deps.extractionWait == 0 {
+		deps.extractionWait = extractionWait
 	}
 	deps.keys = newLimiter(keyRate, keyBurst)
 	deps.failures = newLimiter(failRate, failBurst)
@@ -66,6 +71,7 @@ func (d Deps) routes() []route {
 		{http.MethodPost, "/v1/episodes", "write", d.postEpisodes},
 		{http.MethodPost, "/v1/recall", "read", d.postRecall},
 		{http.MethodGet, "/v1/facts/{id}", "read", d.getFact},
+		{http.MethodGet, "/v1/jobs/{id}", "read", d.getJob},
 	}
 }
 

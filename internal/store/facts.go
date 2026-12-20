@@ -19,6 +19,7 @@ type SessionEpisode struct {
 	Role       string
 	Content    string
 	OccurredAt time.Time
+	Trust      string
 }
 
 // NewFact is one extracted fact to store as active, already embedded.
@@ -61,12 +62,12 @@ type FoundFact struct {
 }
 
 const windowBatchSQL = `
-SELECT id, seq, role, content, occurred_at FROM episodes
+SELECT id, seq, role, content, occurred_at, trust FROM episodes
 WHERE tenant_id = $1 AND subject_id = $2 AND id = ANY($3)
 ORDER BY seq`
 
 const windowContextSQL = `
-SELECT id, seq, role, content, occurred_at FROM episodes
+SELECT id, seq, role, content, occurred_at, trust FROM episodes
 WHERE tenant_id = $1 AND subject_id = $2 AND session_id = $3 AND seq < $4
 ORDER BY seq DESC
 LIMIT $5`
@@ -136,23 +137,17 @@ func ExtractionWindow(ctx context.Context, pool *pgxpool.Pool, s Scope, sessionI
 	return before, batch, nil
 }
 
-// InsertFacts stores facts as active, each in a chain of its own and with a
-// fact_sources row per source episode, all in one transaction, and returns
-// their identifiers in the order of facts.
-func InsertFacts(ctx context.Context, pool *pgxpool.Pool, s Scope, facts []NewFact) ([][16]byte, error) {
+// InsertFacts stores facts as active in tx, each in a chain of its own and
+// with a fact_sources row per source episode, and returns their identifiers
+// in the order of facts.
+func InsertFacts(ctx context.Context, tx pgx.Tx, s Scope, facts []NewFact) ([][16]byte, error) {
 	ids := make([][16]byte, len(facts))
-	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
-		for i, f := range facts {
-			id, err := insertFact(ctx, tx, s, f)
-			if err != nil {
-				return fmt.Errorf("fact %d: %w", i, err)
-			}
-			ids[i] = id
+	for i, f := range facts {
+		id, err := insertFact(ctx, tx, s, f)
+		if err != nil {
+			return nil, fmt.Errorf("insert facts: fact %d: %w", i, err)
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("insert facts: %w", err)
+		ids[i] = id
 	}
 	return ids, nil
 }

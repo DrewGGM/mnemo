@@ -7,26 +7,27 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"time"
 
-	"github.com/DrewGGM/mnemo/internal/extract"
 	"github.com/DrewGGM/mnemo/internal/provider"
 	"github.com/DrewGGM/mnemo/internal/store"
 )
 
 // Remember stores each message as an immutable episode with its embedding,
-// numbered consecutively within its session. With WaitForExtraction it then
-// extracts the facts of the episodes it stored with one extractor call and
-// stores each as active; if that fails it returns the episodes and
-// ErrExtraction.
+// numbered consecutively within its session, and with a ChatModel queues
+// the extraction of their facts in the same transaction (ADR-0005); the
+// worker (RunWorker) runs it. If the embedder fails, the episodes are
+// stored without embeddings and an embed job adds them later. With
+// WaitForExtraction, Remember then waits for the extraction job: if it
+// fails for good, Remember returns the episodes and ErrExtraction.
 //
 // A write is idempotent two ways (FR-2). With WithIdempotencyKey, repeating
-// the call with the same key and messages returns the episodes of the
-// first call and stores nothing; other messages are ErrIdempotencyConflict.
-// Messages with a Seq that the session already holds with the same role
-// and content are returned as they are, and with another role or content
-// are ErrEpisodeConflict. A repetition neither embeds nor extracts again.
+// the call with the same key and messages returns the episodes and the
+// extraction job of the first call and stores nothing; other messages are
+// ErrIdempotencyConflict. Messages with a Seq that the session already
+// holds with the same role and content are returned as they are, and with
+// another role or content are ErrEpisodeConflict. A repetition neither
+// embeds nor queues anything again.
 func (s *Scope) Remember(ctx context.Context, msgs []Message, opts ...RememberOption) (RememberResult, error) {
 	var o rememberOptions
 	for _, opt := range opts {
@@ -35,17 +36,18 @@ func (s *Scope) Remember(ctx context.Context, msgs []Message, opts ...RememberOp
 	if err := s.validateRemember(msgs, o); err != nil {
 		return RememberResult{}, err
 	}
-	w := store.Write{SessionID: o.sessionID, FirstSeq: msgs[0].Seq, Episodes: newEpisodes(msgs), Key: o.idempotencyKey}
+	w := store.Write{SessionID: o.sessionID, FirstSeq: msgs[0].Seq, Episodes: newEpisodes(msgs), Key: o.idempotencyKey, Extract: s.m.chat != nil}
 	if o.idempotencyKey != "" {
 		w.RequestHash = requestHash(o.sessionID, msgs)
 	}
-	stored, replayed, err := store.FindWrite(ctx, s.m.pool, s.scope, w)
-	if err != nil || replayed {
-		return RememberResult{EpisodeIDs: stored}, err
-	}
-	if err := s.embedEpisodes(ctx, w.Episodes[len(stored):]); err != nil {
+	found, replayed, err := store.FindWrite(ctx, s.m.pool, s.scope, w)
+	if err != nil {
 		return RememberResult{}, err
 	}
+	if replayed {
+		return s.waitForExtraction(ctx, o, RememberResult{EpisodeIDs: found.IDs, JobID: found.Job})
+	}
+	s.embedEpisodes(ctx, w.Episodes[len(found.IDs):])
 	written, err := store.WriteEpisodes(ctx, s.m.pool, s.scope, w)
 	if errors.Is(err, store.ErrSeqGap) {
 		return RememberResult{}, fmt.Errorf("%w: messages[0].seq leaves a gap after the session's last episode", ErrInvalidInput)
@@ -53,15 +55,26 @@ func (s *Scope) Remember(ctx context.Context, msgs []Message, opts ...RememberOp
 	if err != nil {
 		return RememberResult{}, err
 	}
-	done, err := s.extractNew(ctx, o, written.New)
-	return RememberResult{EpisodeIDs: written.IDs, ExtractionDone: done}, err
+	res := RememberResult{EpisodeIDs: written.IDs, JobID: written.Job}
+	if len(written.New) == 0 {
+		// A concurrent request with the same key stored them first.
+		return s.waitForExtraction(ctx, o, res)
+	}
+	s.m.queued.broadcast()
+	if s.m.chat == nil {
+		// Nothing is left to extract.
+		res.ExtractionDone = o.extractWait > 0
+		return res, nil
+	}
+	return s.waitForExtraction(ctx, o, res)
 }
 
 // embedEpisodes embeds the content of eps into them. The episodes before
-// eps are stored already, so they need no embedding.
-func (s *Scope) embedEpisodes(ctx context.Context, eps []store.NewEpisode) error {
+// eps are stored already, so they need no embedding. If the embedder fails,
+// eps keep no embedding, and WriteEpisodes queues an embed job for them.
+func (s *Scope) embedEpisodes(ctx context.Context, eps []store.NewEpisode) {
 	if len(eps) == 0 {
-		return nil
+		return
 	}
 	texts := make([]string, len(eps))
 	for i, e := range eps {
@@ -69,28 +82,29 @@ func (s *Scope) embedEpisodes(ctx context.Context, eps []store.NewEpisode) error
 	}
 	vecs, err := s.m.embed(ctx, texts)
 	if err != nil {
-		return err
+		s.m.logger.Warn("embedding failed: storing the episodes without embeddings and queueing their embedding", "error", err)
+		return
 	}
 	for i := range eps {
 		eps[i].Embedding = vecs[i]
 	}
-	return nil
 }
 
-// extractNew extracts the facts of ids, the episodes this call stored, if
-// the call waits for it, and reports whether nothing of them is left to
-// extract (see RememberResult.ExtractionDone).
-func (s *Scope) extractNew(ctx context.Context, o rememberOptions, ids [][16]byte) (bool, error) {
+// waitForExtraction waits, with WaitForExtraction, for the extraction job of
+// res, and reports in res whether it is done.
+func (s *Scope) waitForExtraction(ctx context.Context, o rememberOptions, res RememberResult) (RememberResult, error) {
+	if o.extractWait == 0 || res.JobID == nil {
+		return res, nil
+	}
+	job, ended := s.m.waitForJob(ctx, s.scope, *res.JobID, o.extractWait)
 	switch {
-	case o.extractWait == 0 || len(ids) == 0:
-		return false, nil
-	case s.m.chat == nil:
-		return true, nil
+	case !ended:
+		return res, nil
+	case job.Status == "done":
+		res.ExtractionDone = true
+		return res, nil
 	}
-	if err := s.extractFacts(ctx, o.sessionID, ids, o.extractWait); err != nil {
-		return false, fmt.Errorf("%w: %w", ErrExtraction, err)
-	}
-	return true, nil
+	return res, fmt.Errorf("%w: the job is %s: %s", ErrExtraction, job.Status, job.Error)
 }
 
 // requestHash is the SHA-256 of a canonical encoding of the request: the
@@ -182,66 +196,6 @@ func validateMessage(msg Message) error {
 		return fmt.Errorf("seq exceeds %d", math.MaxInt32) // episodes.seq is int4
 	}
 	return nil
-}
-
-// extractFacts reads the batch ids with the messages before it, extracts
-// their facts and stores them with their embeddings, all within wait.
-func (s *Scope) extractFacts(ctx context.Context, sessionID string, ids [][16]byte, wait time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	before, batch, err := store.ExtractionWindow(ctx, s.m.pool, s.scope, sessionID, ids, extractContext)
-	if err != nil {
-		return err
-	}
-	w := extract.Window{SessionDate: batch[0].OccurredAt, Context: extractMessages(before), New: extractMessages(batch)}
-	cands, _, err := extract.Extract(ctx, extractChat{chat: s.m.chat}, w)
-	if err != nil || len(cands) == 0 {
-		return err
-	}
-	statements := make([]string, len(cands))
-	for i, c := range cands {
-		statements[i] = c.Statement
-	}
-	vecs, err := s.m.embed(ctx, statements)
-	if err != nil {
-		return err
-	}
-	bySeq := make(map[int]store.SessionEpisode, len(before)+len(batch))
-	for _, e := range slices.Concat(before, batch) {
-		bySeq[e.Seq] = e
-	}
-	facts := make([]store.NewFact, len(cands))
-	for i, c := range cands {
-		facts[i] = newFact(c, vecs[i], bySeq)
-	}
-	_, err = store.InsertFacts(ctx, s.m.pool, s.scope, facts)
-	return err
-}
-
-// newFact keeps the object as a plain value, because linking it to an
-// entity needs the entities table (T-017). The fact's trust is the least
-// trusted role among its sources.
-func newFact(c extract.Candidate, vec []float32, bySeq map[int]store.SessionEpisode) store.NewFact {
-	f := store.NewFact{
-		Predicate: c.Predicate, ObjectValue: c.Object, Statement: c.Statement,
-		ValidFrom: c.ValidFrom, ValidTo: c.ValidTo, Trust: "user", Confidence: c.Confidence, Embedding: vec,
-	}
-	for _, seq := range c.SourceSeq {
-		e := bySeq[seq]
-		f.Sources = append(f.Sources, e.ID)
-		if trust := trustOf(e.Role); trust == "untrusted" || trust == "assistant" && f.Trust == "user" {
-			f.Trust = trust
-		}
-	}
-	return f
-}
-
-func extractMessages(eps []store.SessionEpisode) []extract.Message {
-	msgs := make([]extract.Message, len(eps))
-	for i, e := range eps {
-		msgs[i] = extract.Message{Seq: e.Seq, Role: e.Role, Content: e.Content, OccurredAt: e.OccurredAt}
-	}
-	return msgs
 }
 
 // extractChat lets the extractor call a ChatModel with the request types of

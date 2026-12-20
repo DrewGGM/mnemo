@@ -38,39 +38,85 @@ func (c chatWithAnswer) Complete(context.Context, mnemo.ChatRequest) (mnemo.Chat
 const oneFact = `{"facts":[{"subject":"user","predicate":"lives_in","object":"Medellin","object_is_entity":true,
 	"statement":"The user lives in Medellin","valid_from":"","valid_to":"","confidence":0.9,"source_seq":[1]}]}`
 
-// server is the service over the shared development database, extracting
-// with chat, and logging into its own buffer.
+// server is the service, logging into its own buffer. Without a chat model
+// it uses the shared development database. With one, it uses a database of
+// its own, adminURL, in which its worker runs the extraction jobs: the
+// worker claims jobs of every tenant of its database (ADR-0007, decision 2).
 type server struct {
-	handler http.Handler
-	log     *bytes.Buffer
+	handler  http.Handler
+	log      *bytes.Buffer
+	adminURL string
 }
 
 func newServer(t *testing.T, chat mnemo.ChatModel) server {
 	t.Helper()
-	return serverWith(t, chat, func(d httpapi.Deps) httpapi.Deps { return d })
+	return serverWith(t, mnemo.Config{Chat: chat, Embedder: mnemo.FakeEmbedder(1024)}, func(d httpapi.Deps) httpapi.Deps { return d })
 }
 
 // stoppedServer is newServer with the clock of its rate limiters stopped.
 func stoppedServer(t *testing.T) server {
 	t.Helper()
 	at := time.Date(2026, 3, 10, 15, 4, 0, 0, time.UTC)
-	return serverWith(t, nil, func(d httpapi.Deps) httpapi.Deps { return httpapi.Stopped(d, at) })
+	return serverWith(t, mnemo.Config{Embedder: mnemo.FakeEmbedder(1024)}, func(d httpapi.Deps) httpapi.Deps { return httpapi.Stopped(d, at) })
 }
 
-func serverWith(t *testing.T, chat mnemo.ChatModel, adjust func(httpapi.Deps) httpapi.Deps) server {
+func serverWith(t *testing.T, cfg mnemo.Config, adjust func(httpapi.Deps) httpapi.Deps) server {
 	t.Helper()
-	pool, err := pgxpool.New(t.Context(), storetest.AppURL())
+	var s server
+	appURL := storetest.AppURL()
+	if cfg.Chat != nil {
+		appURL, s.adminURL = storetest.IsolatedDB(t)
+	}
+	pool, err := pgxpool.New(t.Context(), appURL)
 	if err != nil {
 		t.Fatalf("pgxpool.New: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	mem, err := mnemo.Open(t.Context(), pool, mnemo.Config{Chat: chat, Embedder: mnemo.FakeEmbedder(1024)})
+	s.log = new(bytes.Buffer)
+	cfg.Logger = slog.New(slog.NewJSONHandler(s.log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	mem, err := mnemo.Open(t.Context(), pool, cfg)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	var log bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	return server{handler: httpapi.NewServer(adjust(httpapi.Deps{Memory: mem, Logger: logger})), log: &log}
+	if s.adminURL != "" {
+		runWorker(t, mem)
+	}
+	s.handler = httpapi.NewServer(adjust(httpapi.Deps{Memory: mem, Logger: cfg.Logger}))
+	return s
+}
+
+// runWorker runs the worker of mem until the test ends.
+func runWorker(t *testing.T, mem *mnemo.Memory) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = mem.RunWorker(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+}
+
+// tenant creates a tenant in the server's database.
+func (s server) tenant(t *testing.T) [16]byte {
+	t.Helper()
+	if s.adminURL == "" {
+		return storetest.Tenant(t)
+	}
+	return storetest.TenantIn(t, s.adminURL)
+}
+
+// key creates a key of tenant in the server's database, bound to subject
+// unless it is "".
+func (s server) key(t *testing.T, tenant [16]byte, subject string, scopes ...string) string {
+	t.Helper()
+	if s.adminURL == "" {
+		return storetest.Key(t, tenant, subject, scopes...)
+	}
+	return storetest.KeyIn(t, s.adminURL, tenant, subject, scopes...)
 }
 
 func (s server) do(t *testing.T, key, method, path, body string) *httptest.ResponseRecorder {
@@ -164,11 +210,11 @@ func storeFact(t *testing.T, s server, key, subject string) string {
 
 func TestFR19_OtherTenantFactIsNotFound(t *testing.T) {
 	s := newServer(t, chatWithAnswer(oneFact))
-	owner := storetest.Key(t, storetest.Tenant(t), "", "read", "write")
+	owner := s.key(t, s.tenant(t), "", "read", "write")
 	id := storeFact(t, s, owner, newSubject(t))
 	wantStatus(t, s.do(t, owner, http.MethodGet, "/v1/facts/"+id, ""), "the owner's GET /v1/facts/{id}", http.StatusOK, "")
 
-	intruder := storetest.Key(t, storetest.Tenant(t), "", "read", "write")
+	intruder := s.key(t, s.tenant(t), "", "read", "write")
 	theirs := s.do(t, intruder, http.MethodGet, "/v1/facts/"+id, "")
 	missing := s.do(t, intruder, http.MethodGet, v1Routes[2].path, "")
 	wantStatus(t, missing, "GET of an identifier that does not exist", http.StatusNotFound, "")
@@ -184,17 +230,20 @@ func TestFR19_OtherTenantFactIsNotFound(t *testing.T) {
 
 func TestAuth_KeyBoundToSubjectCannotReadAnotherSubjectsFact(t *testing.T) {
 	s := newServer(t, chatWithAnswer(oneFact))
-	tenant := storetest.Tenant(t)
-	id := storeFact(t, s, storetest.Key(t, tenant, "", "read", "write"), newSubject(t))
-	bound := storetest.Key(t, tenant, newSubject(t), "read")
+	tenant := s.tenant(t)
+	id := storeFact(t, s, s.key(t, tenant, "", "read", "write"), newSubject(t))
+	bound := s.key(t, tenant, newSubject(t), "read")
 	wantStatus(t, s.do(t, bound, http.MethodGet, "/v1/facts/"+id, ""), "GET of another subject's fact", http.StatusNotFound, "NOT_FOUND")
 }
 
 func TestAuth_KeyNeverLogged(t *testing.T) {
-	s := newServer(t, chatWithAnswer("")) // every extraction fails and is logged
-	tenant := storetest.Tenant(t)
-	key := storetest.Key(t, tenant, "", "read", "write")
-	readOnly := storetest.Key(t, tenant, "", "read")
+	// Every extraction attempt fails and is logged; the first one ends
+	// within the shortened wait.
+	s := serverWith(t, mnemo.Config{Chat: chatWithAnswer(""), Embedder: mnemo.FakeEmbedder(1024)},
+		func(d httpapi.Deps) httpapi.Deps { return httpapi.WithExtractionWait(d, time.Second) })
+	tenant := s.tenant(t)
+	key := s.key(t, tenant, "", "read", "write")
+	readOnly := s.key(t, tenant, "", "read")
 	subject := newSubject(t)
 	s.do(t, key, http.MethodPost, "/v1/episodes?wait=true", episodesBody(subject))
 	s.do(t, key, http.MethodPost, "/v1/recall", recallBody(subject))

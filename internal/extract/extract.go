@@ -40,6 +40,11 @@ const schema = `{"type":"object","additionalProperties":false,"required":["facts
 // maxStatementBytes matches the CHECK on facts.statement in 0002_facts.sql.
 const maxStatementBytes = 2048
 
+// maxNameBytes bounds the names that become entities, the subject and an
+// entity object: entities.name_norm is a key of a btree index, whose entries
+// cannot pass about 2.7 KB, and one name too long would fail its whole batch.
+const maxNameBytes = 256
+
 // ErrInvalidOutput reports that the model answered twice with text that is
 // not JSON of the extraction schema.
 var ErrInvalidOutput = errors.New("extraction output does not follow the schema")
@@ -260,7 +265,14 @@ func validity(from, to string, first time.Time) (*time.Time, *time.Time, bool) {
 
 func (c Candidate) validValues() bool {
 	return validText(c.Subject, c.Predicate, c.Object, c.Statement) && len(c.Statement) <= maxStatementBytes &&
+		validName(c.Subject) && (!c.ObjectIsEntity || validName(c.Object)) &&
 		c.Confidence >= 0 && c.Confidence <= 1
+}
+
+// validName reports whether s fits as an entity's name: not too long, and
+// not made only of what NormalizeName drops.
+func validName(s string) bool {
+	return len(s) <= maxNameBytes && NormalizeName(s) != ""
 }
 
 // validText reports whether every s is non-empty text that PostgreSQL

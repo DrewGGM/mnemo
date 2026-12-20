@@ -35,7 +35,8 @@ RETURNING id`
 // refers to, creating it when the subject has none with the same normalized
 // name or one at least EntitySimilarity alike. created reports whether it
 // was created. A concurrent transaction that creates the same name first
-// makes this one return that entity once it commits.
+// makes this one return that entity once it commits, which needs the READ
+// COMMITTED isolation of WithScope: the second lookup sees the committed row.
 func ResolveEntity(ctx context.Context, tx pgx.Tx, s Scope, name string) (id [16]byte, created bool, err error) {
 	norm := extract.NormalizeName(name)
 	if norm == "" {
@@ -70,27 +71,28 @@ func matchEntity(ctx context.Context, tx pgx.Tx, s Scope, norm string) ([16]byte
 // resolveEntities resolves every entity that facts name and returns them by
 // normalized name. It goes in the order of those names, so two transactions
 // that create entities take the locks of the unique index in the same order
-// and cannot deadlock each other.
+// and cannot deadlock each other; among the spellings of one normalized name,
+// the first in facts is the one an entity created here keeps.
 func resolveEntities(ctx context.Context, tx pgx.Tx, s Scope, facts []NewFact) (map[string][16]byte, error) {
-	var names []string
+	type mention struct{ name, norm string }
+	var mentions []mention
 	for _, f := range facts {
-		names = append(names, f.Subject)
+		mentions = append(mentions, mention{f.Subject, extract.NormalizeName(f.Subject)})
 		if f.ObjectIsEntity {
-			names = append(names, f.Object)
+			mentions = append(mentions, mention{f.Object, extract.NormalizeName(f.Object)})
 		}
 	}
-	slices.SortFunc(names, func(a, b string) int { return cmp.Compare(extract.NormalizeName(a), extract.NormalizeName(b)) })
-	ids := make(map[string][16]byte, len(names))
-	for _, name := range names {
-		norm := extract.NormalizeName(name)
-		if _, ok := ids[norm]; ok {
+	slices.SortStableFunc(mentions, func(a, b mention) int { return cmp.Compare(a.norm, b.norm) })
+	ids := make(map[string][16]byte, len(mentions))
+	for _, m := range mentions {
+		if _, ok := ids[m.norm]; ok {
 			continue
 		}
-		id, _, err := ResolveEntity(ctx, tx, s, name)
+		id, _, err := ResolveEntity(ctx, tx, s, m.name)
 		if err != nil {
 			return nil, err
 		}
-		ids[norm] = id
+		ids[m.norm] = id
 	}
 	return ids, nil
 }

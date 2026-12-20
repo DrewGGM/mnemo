@@ -168,6 +168,7 @@ func waitForLock(t *testing.T, pool *pgxpool.Pool) {
 		if waiting {
 			return
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -226,5 +227,34 @@ func TestFR5_LiteralObjectKeepsValue(t *testing.T) {
 	}
 	if object != nil || value == nil || *value != "Medellin" {
 		t.Errorf("object_entity_id = %v, object_value = %v; want no entity and Medellin", object, value)
+	}
+}
+
+func TestEntities_BatchSharesOneEntityPerName(t *testing.T) {
+	pool, _ := factsDB(t)
+	s := entitySubject(t, pool)
+	episode := insertOne(t, pool, s, "Laura is a nurse; laura likes herself")
+	nurse := newFact("Laura works as a nurse", episode)
+	nurse.Subject = "La Laura"
+	likes := newFact("Laura likes herself", episode)
+	likes.Subject, likes.Predicate, likes.Object, likes.ObjectIsEntity = "laura", "likes", "LAURA", true
+	insertFacts(t, pool, s, nurse, likes)
+
+	var entities, distinct int
+	var name string
+	err := WithScope(t.Context(), pool, s, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(t.Context(), "SELECT count(*), min(name) FROM entities WHERE subject_id = $1", s.SubjectID).
+			Scan(&entities, &name); err != nil {
+			return err
+		}
+		return tx.QueryRow(t.Context(), `SELECT count(DISTINCT e) FROM facts,
+			LATERAL (VALUES (subject_entity_id), (object_entity_id)) AS v(e) WHERE subject_id = $1 AND e IS NOT NULL`, s.SubjectID).
+			Scan(&distinct)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entities != 1 || distinct != 1 || name != "La Laura" {
+		t.Errorf("entities = %d named %q, linked %d; want one, with the batch's first spelling, linked by both facts", entities, name, distinct)
 	}
 }

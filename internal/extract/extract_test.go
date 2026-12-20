@@ -272,12 +272,24 @@ func TestFR3_InvalidCandidatesDropped(t *testing.T) {
 	reversed["valid_to"] = "2026-01-01"
 	unsure := fact("unsure", "", 5)
 	unsure["confidence"] = 1.5
-	chat := &scriptedChat{answers: []string{answer(t, empty, badDate, reversed, unsure, fact("kept", "", 5))}}
+	longSubject := fact("long subject", "", 5)
+	longSubject["subject"] = strings.Repeat("a", 257)
+	longEntity := fact("long entity object", "", 5)
+	longEntity["object"] = strings.Repeat("b", 257)
+	marksOnly := fact("subject of combining marks", "", 5)
+	marksOnly["subject"] = "\u0301\u0301"
+	marksObject := fact("entity object of combining marks", "", 5)
+	marksObject["object"] = "\u0301"
+	atCap := fact("kept at the cap", "", 5)
+	atCap["subject"], atCap["object"] = strings.Repeat("d", 256), strings.Repeat("e", 256)
+	longValue := fact("kept", "", 5)
+	longValue["object"], longValue["object_is_entity"] = strings.Repeat("c", 257), false
+	chat := &scriptedChat{answers: []string{answer(t, empty, badDate, reversed, unsure, longSubject, longEntity, marksOnly, marksObject, atCap, longValue)}}
 	got, _, err := extract.Extract(t.Context(), chat, window())
 	if err != nil {
 		t.Fatalf("Extract: %v", err)
 	}
-	if len(got) != 1 || got[0].Statement != "kept" {
+	if len(got) != 2 || got[0].Statement != "kept at the cap" || got[1].Statement != "kept" {
 		t.Errorf("candidates = %+v, want only the valid one", got)
 	}
 }

@@ -17,7 +17,7 @@ Los comandos que dependen de un programa o archivo que aún no existe indican la
 ## 2. Entorno
 
 - Shell POSIX (en Windows, Git Bash), desde la raíz del repositorio.
-- Go ≥ 1.26 (`go.mod` fija `toolchain go1.26.11`), Docker con Compose, `uv`.
+- Go ≥ 1.26 (`go.mod` fija `toolchain go1.26.12`), Docker con Compose, `uv`.
 - Secretos solo por variables de entorno; `.env` está ignorado por git. `.env.example` llega con T-036.
 - El servicio `db` de Compose publica PostgreSQL en `127.0.0.1:55432` (variable `MNEMO_DB_PORT`), no en 5432, para no chocar con un PostgreSQL local. Las URL de prueba apuntan ahí: `postgres://mnemo_app:<contraseña>@127.0.0.1:55432/mnemo?sslmode=disable` y lo mismo con `mnemo_admin`; las contraseñas de desarrollo están en `docker-compose.yml` (T-002).
 - Gancho de pre-commit versionado (desde T-003): se activa con `git config core.hooksPath .githooks`, una vez por clon. Ejecuta formato, `go vet`, `staticcheck`, `go test ./...` y, desde T-006, `ruff check`, `ruff format --check` y `pytest -m "not integration"` con `uv`; el commit no se crea si alguno falla. `.gitattributes` mantiene en LF los `.go` y el gancho aunque `core.autocrlf` sea `true`.

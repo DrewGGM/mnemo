@@ -58,7 +58,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 *Orden de ejecución: T-028 antes que T-025, que depende de su tabla `audit_log` (ADR-0007, decisión 7).*
 
 - [x] T-017 Entidades y aristas del grafo
-- [ ] T-018 Núcleo puro de resolución de conflictos
+- [x] T-018 Núcleo puro de resolución de conflictos
 - [ ] T-019 Resolución integrada: veredicto del modelo y transacción
 - [ ] T-020 Consulta con fecha de referencia y línea de tiempo
 - [ ] T-021 Fuente léxica y fusión por rango recíproco
@@ -438,16 +438,16 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Tocar solo:** internal/resolve/resolve.go, internal/resolve/resolve_test.go, internal/resolve/prop_test.go
 - **No tocar:** todo lo demás
 - **Interfaces:**
-  - *Produce:* `resolve.Plan(c resolve.Candidate, existing []resolve.Fact, v resolve.Verdict, now time.Time) ([]resolve.Transition, error)`; `Verdict{Kind resolve.VerdictKind; Targets [][16]byte}` con `VerdictAdd`, `VerdictSupersede`, `VerdictDuplicate`, `VerdictReject`; `Transition{Kind resolve.TransitionKind; FactID [16]byte; SupersededBy *[16]byte; ValidTo *time.Time; NewFact *resolve.Fact}` con `TransitionInsert`, `TransitionSupersede`, `TransitionConfirm`, `TransitionInsertHistorical`; `resolve.CanTransition(from, to resolve.Status) bool`.
+  - *Produce:* `resolve.Plan(c resolve.Candidate, existing []resolve.Fact, v resolve.Verdict, now time.Time) ([]resolve.Transition, error)`; `Verdict{Kind resolve.VerdictKind; Targets [][16]byte}` con `VerdictAdd`, `VerdictSupersede`, `VerdictDuplicate`, `VerdictReject`; `Transition{Kind resolve.TransitionKind; FactID [16]byte; SupersededBy *[16]byte; ValidTo *time.Time; NewFact *resolve.Fact}` con `TransitionInsert`, `TransitionSupersede`, `TransitionConfirm`, `TransitionInsertHistorical`; `resolve.CanTransition(from, to resolve.Status) bool`; además `Fact`, `Candidate`, `Trust` y `ErrInvalidVerdict` (open-questions §3, fila T-018).
 - **Hecho cuando:**
-  - [ ] Pruebas primero, vistas fallar. Una prueba con nombre por cada transición legal y por cada prohibida del diagrama (`superseded → active`, `retracted → active`, `archived → superseded` devuelven error).
-  - [ ] `VerdictSupersede` produce: insertar el nuevo como `active` con el `chain_id` del anterior, y pasar el anterior a `superseded` con `valid_to` igual al `valid_from` del nuevo y `superseded_by` apuntándole.
-  - [ ] Si el `valid_from` del candidato es anterior al del hecho activo, el candidato se inserta como histórico (`superseded`, `valid_to` igual al `valid_from` del activo) y el activo no cambia.
-  - [ ] `VerdictDuplicate` produce solo una confirmación (actualiza `last_confirmed_at`); ningún hecho nuevo.
-  - [ ] Un candidato de confianza menor no puede sustituir a un hecho de confianza mayor (`user` > `assistant` > `untrusted`): `Plan` lo convierte en inserción en cuarentena.
-  - [ ] Un veredicto con objetivos que no están en `existing` devuelve error.
-  - [ ] Propiedades (`TestProp_`): para cualquier secuencia de candidatos y veredictos, a lo sumo un activo por cadena; el número de hechos nunca disminuye; `valid_to ≥ valid_from`; aplicar dos veces el mismo veredicto duplicado no cambia el estado.
-  - [ ] El paquete no importa E/S ni lee el reloj.
+  - [x] Pruebas primero, vistas fallar. Una prueba con nombre por cada transición legal y por cada prohibida del diagrama (`superseded → active`, `retracted → active`, `archived → superseded` devuelven error).
+  - [x] `VerdictSupersede` produce: insertar el nuevo como `active` con el `chain_id` del anterior, y pasar el anterior a `superseded` con `valid_to` igual al `valid_from` del nuevo y `superseded_by` apuntándole.
+  - [x] Si el `valid_from` del candidato es anterior al del hecho activo, el candidato se inserta como histórico (`superseded`, `valid_to` igual al `valid_from` del activo) y el activo no cambia.
+  - [x] `VerdictDuplicate` produce solo una confirmación (actualiza `last_confirmed_at`); ningún hecho nuevo.
+  - [x] Un candidato de confianza menor no puede sustituir a un hecho de confianza mayor (`user` > `assistant` > `untrusted`): `Plan` lo convierte en inserción en cuarentena.
+  - [x] Un veredicto con objetivos que no están en `existing` devuelve error.
+  - [x] Propiedades (`TestProp_`): para cualquier secuencia de candidatos y veredictos, a lo sumo un activo por cadena; el número de hechos nunca disminuye; `valid_to ≥ valid_from`; aplicar dos veces el mismo veredicto duplicado no cambia el estado.
+  - [x] El paquete no importa E/S ni lee el reloj.
 - **Verificar:** `go test ./internal/resolve -count=1 -cover && go run ./tools/archcheck`
 - **Fuera de alcance:** llamada al modelo y persistencia (T-019).
 - **Riesgo → mitigación:** reglas temporales mal entendidas en los bordes → los casos límite `valid_from − 1 ns`, `valid_from`, `valid_to − 1 ns`, `valid_to` son filas de la tabla de pruebas.

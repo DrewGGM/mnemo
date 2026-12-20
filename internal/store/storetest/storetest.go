@@ -110,7 +110,10 @@ func IsolatedDB(t testing.TB) (appURL, adminDBURL string) {
 			return
 		}
 		defer func() { _ = c.Close(context.Background()) }()
-		if _, err := c.Exec(context.Background(), "DROP DATABASE "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
+		// Without FORCE: mnemo_admin may not terminate the sessions of
+		// mnemo_app, and a backend whose pool the test already closed can
+		// still be exiting. A plain DROP waits up to 5 s for it to go.
+		if _, err := c.Exec(context.Background(), "DROP DATABASE "+pgx.Identifier{name}.Sanitize()); err != nil {
 			t.Errorf("drop test database: %v", err)
 		}
 	})

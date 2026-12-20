@@ -59,7 +59,8 @@ func newTestDB(t *testing.T) testDB {
 			return
 		}
 		defer func() { _ = c.Close(context.Background()) }()
-		if _, err := c.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+		// Without FORCE, as in storetest.IsolatedDB.
+		if _, err := c.Exec(context.Background(), "DROP DATABASE "+name); err != nil {
 			t.Errorf("drop test database: %v", err)
 		}
 	})

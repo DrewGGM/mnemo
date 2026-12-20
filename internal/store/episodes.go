@@ -51,25 +51,6 @@ WHERE tenant_id = $1 AND subject_id = $2 AND embedding IS NOT NULL
 ORDER BY embedding <=> $3::vector, id
 LIMIT $4`
 
-// InsertEpisodes stores eps in session sessionID, numbered after the last
-// episode of that session, and returns their identifiers in the order of eps.
-// It creates the subject on its first write.
-func InsertEpisodes(ctx context.Context, pool *pgxpool.Pool, s Scope, sessionID string, eps []NewEpisode) ([][16]byte, error) {
-	var ids [][16]byte
-	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
-		last, err := lockSubject(ctx, tx, s, sessionID)
-		if err != nil {
-			return err
-		}
-		ids, err = insertEpisodes(ctx, tx, s, sessionID, last, eps)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("insert episodes: %w", err)
-	}
-	return ids, nil
-}
-
 // lockSubject takes the subject's row lock, so concurrent writes of the
 // same subject number their episodes one after the other, and returns the
 // last sequence number of the session (0 if it has none).
@@ -94,6 +75,8 @@ func lockSubject(ctx context.Context, tx pgx.Tx, s Scope, sessionID string) (int
 	return last, nil
 }
 
+// insertEpisodes stores eps in session sessionID numbered after last and
+// returns their identifiers in the order of eps.
 func insertEpisodes(ctx context.Context, tx pgx.Tx, s Scope, sessionID string, last int, eps []NewEpisode) ([][16]byte, error) {
 	n := len(eps)
 	roles, contents, trusts, vectors := make([]string, n), make([]string, n), make([]string, n), make([]string, n)

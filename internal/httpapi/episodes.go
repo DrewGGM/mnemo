@@ -20,6 +20,8 @@ type episodesRequest struct {
 }
 
 type messageJSON struct {
+	// Seq is nil when the field is absent; 0 is invalid.
+	Seq        *int      `json:"seq"`
 	Role       string    `json:"role"`
 	Content    string    `json:"content"`
 	OccurredAt time.Time `json:"occurred_at"`
@@ -42,22 +44,12 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 	if scope == nil {
 		return
 	}
-	msgs := make([]mnemo.Message, len(req.Messages))
-	for i, m := range req.Messages {
-		msgs[i] = mnemo.Message{Role: m.Role, Content: m.Content, OccurredAt: m.OccurredAt}
-	}
-	opts := []mnemo.RememberOption{mnemo.WithSession(req.SessionID)}
-	status := http.StatusAccepted
-	if r.URL.Query().Get("wait") == "true" {
-		opts = append(opts, mnemo.WaitForExtraction(extractionWait))
-		status = http.StatusOK
-	}
-	res, err := scope.Remember(r.Context(), msgs, opts...)
+	res, err := scope.Remember(r.Context(), toMessages(req), rememberOptions(r, req)...)
 	if errors.Is(err, mnemo.ErrExtraction) {
 		// The episodes are stored: a 5xx would invite a retry that stores
 		// them again. 202 says the extraction did not end (docs/architecture.md §7).
 		d.Logger.Error("extraction failed", "method", r.Method, "path", r.URL.Path, "error", err)
-		status, err = http.StatusAccepted, nil
+		err = nil
 	}
 	if err != nil {
 		d.fail(w, r, err)
@@ -67,7 +59,35 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 	for i, id := range res.EpisodeIDs {
 		ids[i] = formatUUID(id)
 	}
+	// 200 only when this request extracted: a repeated one stores and
+	// extracts nothing, so it answers 202 even with ?wait=true.
+	status := http.StatusAccepted
+	if res.Extracted {
+		status = http.StatusOK
+	}
 	d.respond(w, r, status, episodesResponse{EpisodeIDs: ids})
+}
+
+func toMessages(req episodesRequest) []mnemo.Message {
+	msgs := make([]mnemo.Message, len(req.Messages))
+	for i, m := range req.Messages {
+		msgs[i] = mnemo.Message{Role: m.Role, Content: m.Content, OccurredAt: m.OccurredAt}
+		if m.Seq != nil {
+			msgs[i].Seq = *m.Seq
+		}
+	}
+	return msgs
+}
+
+func rememberOptions(r *http.Request, req episodesRequest) []mnemo.RememberOption {
+	opts := []mnemo.RememberOption{mnemo.WithSession(req.SessionID)}
+	if key := r.Header.Get("Idempotency-Key"); key != "" {
+		opts = append(opts, mnemo.WithIdempotencyKey(key))
+	}
+	if r.URL.Query().Get("wait") == "true" {
+		opts = append(opts, mnemo.WaitForExtraction(extractionWait))
+	}
+	return opts
 }
 
 func formatUUID(id [16]byte) string {

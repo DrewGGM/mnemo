@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/DrewGGM/mnemo/internal/store"
 )
 
@@ -68,4 +70,19 @@ func Key(t testing.TB, tenant [16]byte, subject string, scopes ...string) string
 		t.Fatalf("CreateKey: %v", err)
 	}
 	return key
+}
+
+// AsAdmin runs sql on the shared database as mnemo_admin, which row level
+// security does not restrict, for a test that changes what the service
+// cannot, such as the age of a row.
+func AsAdmin(t testing.TB, sql string, args ...any) {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), adminURL())
+	if err != nil {
+		t.Fatalf("connect as mnemo_admin: %v", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(t.Context(), sql, args...); err != nil {
+		t.Fatalf("as mnemo_admin: %v", err)
+	}
 }

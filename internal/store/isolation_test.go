@@ -39,6 +39,8 @@ var fixtures = []struct{ table, sql string }{
 		SELECT $1, id, 's-1', 1, now(), 'user' FROM facts WHERE tenant_id = $1`},
 	{"api_keys", `INSERT INTO api_keys (tenant_id, key_hash, prefix, scopes)
 		VALUES ($1, sha256(gen_random_uuid()::text::bytea), 'abcdef01', '{read}')`},
+	{"idempotency_keys", `INSERT INTO idempotency_keys (tenant_id, subject_id, key, request_hash, episode_ids)
+		VALUES ($1, 's', 'k', sha256('x'), '{}')`},
 }
 
 // migratedDB is a freshly migrated database of the test's own, with a

@@ -75,14 +75,19 @@ func endOfBody(dec *json.Decoder) error {
 }
 
 // validateEpisodes checks what the mnemo package does not: the 413 for an
-// oversized message, which the PRD separates from a 422, and occurred_at
-// against the server's clock.
+// oversized message, which the PRD separates from a 422, a seq sent as 0,
+// which the package reads as absent, and occurred_at against the server's
+// clock.
 func validateEpisodes(req episodesRequest, now time.Time) error {
 	latest := now.Add(maxFutureSkew)
 	for i, m := range req.Messages {
 		if len(m.Content) > maxContentBytes {
 			return &apiError{status: http.StatusRequestEntityTooLarge, code: "PAYLOAD_TOO_LARGE",
 				message: fmt.Sprintf("messages[%d].content exceeds %d bytes", i, maxContentBytes)}
+		}
+		if m.Seq != nil && *m.Seq < 1 {
+			return &apiError{status: http.StatusUnprocessableEntity, code: "VALIDATION_FAILED",
+				message: fmt.Sprintf("messages[%d].seq must be at least 1", i)}
 		}
 		if m.OccurredAt.After(latest) {
 			return &apiError{status: http.StatusUnprocessableEntity, code: "INVALID_OCCURRED_AT",

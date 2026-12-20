@@ -42,14 +42,14 @@ func insertOne(t *testing.T, pool *pgxpool.Pool, s Scope, content string) [16]by
 	t.Helper()
 	vec := make([]float32, 1024)
 	vec[0] = 1
-	ids, err := InsertEpisodes(t.Context(), pool, s, "s-1", []NewEpisode{{
+	w, err := WriteEpisodes(t.Context(), pool, s, Write{SessionID: "s-1", Episodes: []NewEpisode{{
 		Role: "user", Content: content, Trust: "user",
 		OccurredAt: time.Date(2026, 3, 10, 15, 4, 0, 0, time.UTC), Embedding: vec,
-	}})
+	}}})
 	if err != nil {
-		t.Fatalf("InsertEpisodes: %v", err)
+		t.Fatalf("WriteEpisodes: %v", err)
 	}
-	return ids[0]
+	return w.IDs[0]
 }
 
 func TestEpisodes_InsertStoresEmbedding(t *testing.T) {

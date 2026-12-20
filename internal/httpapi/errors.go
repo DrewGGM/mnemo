@@ -37,6 +37,10 @@ func WriteError(w http.ResponseWriter, err error) {
 		// The mnemo package builds these messages from field names and, for
 		// an unknown source, the value the client sent.
 		writeError(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", err.Error())
+	case errors.Is(err, mnemo.ErrIdempotencyConflict):
+		writeError(w, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "the Idempotency-Key was used with another request")
+	case errors.Is(err, mnemo.ErrEpisodeConflict):
+		writeError(w, http.StatusConflict, "EPISODE_CONFLICT", "a message's session_id and seq are stored with another role or content")
 	case errors.Is(err, mnemo.ErrNotFound):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "not found")
 	case errors.Is(err, mnemo.ErrUnavailable):
@@ -50,7 +54,7 @@ func WriteError(w http.ResponseWriter, err error) {
 // did not cause, whose text the response hides.
 func (d Deps) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ae *apiError
-	if !errors.As(err, &ae) && !errors.Is(err, mnemo.ErrInvalidInput) && !errors.Is(err, mnemo.ErrNotFound) {
+	if !errors.As(err, &ae) && !requestCaused(err) {
 		d.Logger.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 	}
 	WriteError(w, err)
@@ -99,4 +103,15 @@ func writeBody(w http.ResponseWriter, status int, b []byte) {
 	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_, _ = w.Write(append(b, '\n')) // the status is already sent
+}
+
+// requestCaused reports the errors of the mnemo package that the request
+// caused; WriteError gives each its own code, so a new one goes in both.
+func requestCaused(err error) bool {
+	for _, target := range []error{mnemo.ErrInvalidInput, mnemo.ErrNotFound, mnemo.ErrConflict} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
 }

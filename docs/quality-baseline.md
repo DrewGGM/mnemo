@@ -83,7 +83,7 @@ Antipatrones revisados contra el diseño:
 | Respuestas lentas | Reranker lento en `recall` | Tope de 1,5 s y degradación |
 | Conjuntos sin límite | Listado de hechos, exportación | Paginación por cursor con máximo de 200; la exportación transmite en flujo |
 | Capacidades desequilibradas | La API acepta escrituras más rápido de lo que el trabajador extrae | La cola absorbe; cuota diaria por inquilino; métrica de antigüedad de la cola |
-| Multiplicador de fuerza | Un bucle de reintentos del cliente multiplica el gasto en modelos | Idempotencia por clave natural: reenviar los mismos episodios no vuelve a extraer |
+| Multiplicador de fuerza | Un bucle de reintentos del cliente multiplica el gasto en modelos | Idempotencia: reenviar los mismos episodios con su `Idempotency-Key` o con su `seq` no vuelve a embeber ni a extraer (T-014) |
 | Usuario ballena | Un inquilino que monopoliza al trabajador | Toma de trabajos por turnos entre inquilinos |
 | Estado estable | Tablas que solo crecen | Limpieza diaria de `jobs`, `idempotency_keys`, `usage_events` |
 

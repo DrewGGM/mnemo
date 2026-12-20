@@ -14,8 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/DrewGGM/mnemo/internal/extract"
-	"github.com/DrewGGM/mnemo/internal/provider"
 	"github.com/DrewGGM/mnemo/internal/store"
 )
 
@@ -52,6 +50,18 @@ var ErrExtraction = errors.New("fact extraction failed")
 // ErrUnavailable reports that the database could not be reached or did not
 // answer in time; retrying later may succeed.
 var ErrUnavailable = store.ErrUnavailable
+
+// ErrConflict reports a write that contradicts an earlier one; the two
+// errors below wrap it.
+var ErrConflict = store.ErrConflict
+
+// ErrIdempotencyConflict reports an idempotency key that the subject used
+// in the last 24 hours with other messages.
+var ErrIdempotencyConflict = store.ErrIdempotencyConflict
+
+// ErrEpisodeConflict reports a message whose session and seq are stored
+// with another role or content.
+var ErrEpisodeConflict = store.ErrEpisodeConflict
 
 // Config holds the models Memory uses.
 type Config struct {
@@ -93,156 +103,6 @@ type Scope struct {
 // Scope returns the memory of subjectID in tenantID.
 func (m *Memory) Scope(tenantID [16]byte, subjectID string) *Scope {
 	return &Scope{m: m, scope: store.Scope{TenantID: tenantID, SubjectID: subjectID}}
-}
-
-// Remember stores each message as an immutable episode with its embedding,
-// numbered consecutively within its session. With WaitForExtraction it then
-// extracts the facts of the batch with one extractor call and stores each
-// as active; if that fails it returns the stored episodes and ErrExtraction.
-func (s *Scope) Remember(ctx context.Context, msgs []Message, opts ...RememberOption) (RememberResult, error) {
-	var o rememberOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
-	if err := s.validateRemember(msgs, o); err != nil {
-		return RememberResult{}, err
-	}
-	texts := make([]string, len(msgs))
-	for i, msg := range msgs {
-		texts[i] = msg.Content
-	}
-	vecs, err := s.m.embed(ctx, texts)
-	if err != nil {
-		return RememberResult{}, err
-	}
-	ids, err := store.InsertEpisodes(ctx, s.m.pool, s.scope, o.sessionID, newEpisodes(msgs, vecs))
-	if err != nil {
-		return RememberResult{}, err
-	}
-	res := RememberResult{EpisodeIDs: ids}
-	if o.extractWait > 0 && s.m.chat != nil {
-		if err := s.extractFacts(ctx, o.sessionID, ids, o.extractWait); err != nil {
-			return res, fmt.Errorf("%w: %w", ErrExtraction, err)
-		}
-	}
-	return res, nil
-}
-
-func newEpisodes(msgs []Message, vecs [][]float32) []store.NewEpisode {
-	received := time.Now().UTC()
-	eps := make([]store.NewEpisode, len(msgs))
-	for i, msg := range msgs {
-		eps[i] = store.NewEpisode{Role: msg.Role, Content: msg.Content, Trust: trustOf(msg.Role), OccurredAt: msg.OccurredAt, Embedding: vecs[i]}
-		if msg.OccurredAt.IsZero() {
-			eps[i].OccurredAt = received
-		}
-	}
-	return eps
-}
-
-func (s *Scope) validateRemember(msgs []Message, o rememberOptions) error {
-	if err := validateID("subject", s.scope.SubjectID); err != nil {
-		return err
-	}
-	if !validText(o.sessionID) || len(o.sessionID) > maxIDBytes {
-		return fmt.Errorf("%w: session_id must be UTF-8 text of at most %d bytes without NUL bytes", ErrInvalidInput, maxIDBytes)
-	}
-	if o.extractWait < 0 {
-		return fmt.Errorf("%w: the extraction wait is negative", ErrInvalidInput)
-	}
-	return validateMessages(msgs)
-}
-
-func validateMessages(msgs []Message) error {
-	switch {
-	case len(msgs) == 0:
-		return fmt.Errorf("%w: no messages", ErrInvalidInput)
-	case len(msgs) > maxMessages:
-		return fmt.Errorf("%w: more than %d messages", ErrInvalidInput, maxMessages)
-	}
-	for i, msg := range msgs {
-		switch {
-		case !validRole(msg.Role):
-			return fmt.Errorf("%w: messages[%d]: role must be user, assistant, tool or system", ErrInvalidInput, i)
-		case msg.Content == "":
-			return fmt.Errorf("%w: messages[%d]: content is empty", ErrInvalidInput, i)
-		case len(msg.Content) > maxContentBytes:
-			return fmt.Errorf("%w: messages[%d]: content exceeds %d bytes", ErrInvalidInput, i, maxContentBytes)
-		case !validText(msg.Content):
-			return fmt.Errorf("%w: messages[%d]: content is not UTF-8 text without NUL bytes", ErrInvalidInput, i)
-		}
-	}
-	return nil
-}
-
-// extractFacts reads the batch ids with the messages before it, extracts
-// their facts and stores them with their embeddings, all within wait.
-func (s *Scope) extractFacts(ctx context.Context, sessionID string, ids [][16]byte, wait time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	before, batch, err := store.ExtractionWindow(ctx, s.m.pool, s.scope, sessionID, ids, extractContext)
-	if err != nil {
-		return err
-	}
-	w := extract.Window{SessionDate: batch[0].OccurredAt, Context: extractMessages(before), New: extractMessages(batch)}
-	cands, _, err := extract.Extract(ctx, extractChat{chat: s.m.chat}, w)
-	if err != nil || len(cands) == 0 {
-		return err
-	}
-	statements := make([]string, len(cands))
-	for i, c := range cands {
-		statements[i] = c.Statement
-	}
-	vecs, err := s.m.embed(ctx, statements)
-	if err != nil {
-		return err
-	}
-	bySeq := make(map[int]store.SessionEpisode, len(before)+len(batch))
-	for _, e := range slices.Concat(before, batch) {
-		bySeq[e.Seq] = e
-	}
-	facts := make([]store.NewFact, len(cands))
-	for i, c := range cands {
-		facts[i] = newFact(c, vecs[i], bySeq)
-	}
-	_, err = store.InsertFacts(ctx, s.m.pool, s.scope, facts)
-	return err
-}
-
-// newFact keeps the object as a plain value, because linking it to an
-// entity needs the entities table (T-017). The fact's trust is the least
-// trusted role among its sources.
-func newFact(c extract.Candidate, vec []float32, bySeq map[int]store.SessionEpisode) store.NewFact {
-	f := store.NewFact{
-		Predicate: c.Predicate, ObjectValue: c.Object, Statement: c.Statement,
-		ValidFrom: c.ValidFrom, ValidTo: c.ValidTo, Trust: "user", Confidence: c.Confidence, Embedding: vec,
-	}
-	for _, seq := range c.SourceSeq {
-		e := bySeq[seq]
-		f.Sources = append(f.Sources, e.ID)
-		if trust := trustOf(e.Role); trust == "untrusted" || trust == "assistant" && f.Trust == "user" {
-			f.Trust = trust
-		}
-	}
-	return f
-}
-
-func extractMessages(eps []store.SessionEpisode) []extract.Message {
-	msgs := make([]extract.Message, len(eps))
-	for i, e := range eps {
-		msgs[i] = extract.Message{Seq: e.Seq, Role: e.Role, Content: e.Content, OccurredAt: e.OccurredAt}
-	}
-	return msgs
-}
-
-// extractChat lets the extractor call a ChatModel with the request types of
-// internal/provider: internal/extract cannot import this package, which
-// imports it.
-type extractChat struct{ chat ChatModel }
-
-func (c extractChat) Complete(ctx context.Context, req provider.ChatRequest) (provider.ChatResponse, error) {
-	resp, err := c.chat.Complete(ctx, ChatRequest(req))
-	return provider.ChatResponse{Text: resp.Text, Usage: provider.Usage(resp.Usage)}, err
 }
 
 // validText reports whether PostgreSQL accepts s as text: valid UTF-8

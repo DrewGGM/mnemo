@@ -333,7 +333,8 @@ usage_events(id bigserial pk, tenant_id, subject_id text null, operation text, p
              model text, input_tokens int, output_tokens int, duration_ms int, job_id uuid null, created_at)
 
 idempotency_keys(tenant_id, key text, subject_id text not null, request_hash bytea,
-                 status_code int, response jsonb, created_at, primary key (tenant_id, subject_id, key))
+                 episode_ids uuid[], created_at, primary key (tenant_id, subject_id, key))
+                 -- guarda los episodios de la escritura, no la respuesta: la repetición la reconstruye igual (T-014)
 
 instance_settings(key text pk, value text not null)   -- sin datos de inquilino; guarda el modelo de embeddings (ADR-0006, ADR-0007)
 
@@ -360,7 +361,7 @@ Consistencia fuerte dentro de PostgreSQL; nada eventual salvo la extracción, qu
 
 | Operación mutante | Clave | Almacén | TTL | Repetición | En curso |
 |---|---|---|---|---|---|
-| `POST /v1/episodes` | Cabecera `Idempotency-Key` (opcional) y, siempre, la clave natural `(tenant, subject, session_id, seq)` | `idempotency_keys`, escrita en la misma transacción que los episodios | 24 h | Misma clave y cuerpo → respuesta original. Misma clave, otro cuerpo → 409 `IDEMPOTENCY_CONFLICT`. Mismo `(session_id, seq)` con otro contenido → 409 `EPISODE_CONFLICT` | La segunda petición espera el bloqueo de fila y recibe la respuesta guardada |
+| `POST /v1/episodes` | Cabecera `Idempotency-Key` (opcional) y la clave natural `(tenant, subject, session_id, seq)`, que protege al cliente que envía `seq` en sus mensajes: es opcional y, sin él, el servidor numera tras el último episodio de la sesión (T-014) | `idempotency_keys`, escrita en la misma transacción que los episodios | 24 h | Misma clave y cuerpo, comparados por el SHA-256 de su forma canónica (claves en orden fijo, horas en UTC) → el cuerpo de la respuesta original, rehecho con los identificadores guardados, con 202. Misma clave, otro cuerpo → 409 `IDEMPOTENCY_CONFLICT`. Mismo `(session_id, seq)` con otro contenido → 409 `EPISODE_CONFLICT` | La segunda petición espera el bloqueo de fila y recibe la respuesta rehecha con los identificadores de la primera; con `?wait=true` responde 202, porque no vuelve a extraer |
 | Trabajo `extract` | `dedupe_key = session_id:seq_desde-seq_hasta`, única por sujeto | `jobs` (único por `tenant_id, subject_id, kind, dedupe_key`) | permanente | Reejecutar produce las mismas transiciones o `duplicate`; nunca un segundo hecho activo (I3) | `FOR UPDATE SKIP LOCKED` |
 | `POST …/consolidate`, `POST …/forget` | `dedupe_key = fecha UTC`, única por sujeto | `jobs` | 24 h | Devuelve el trabajo existente | idem |
 | `DELETE /v1/subjects/{id}` | El propio sujeto | `subjects.purged_at` | permanente | Idempotente: la segunda llamada con una credencial del inquilino no ligada a sujeto devuelve el recibo con ceros; la credencial ligada al sujeto purgado ya no existe y recibe 401 (ADR-0007, decisión 10) | La marca `purged_at` hace fallar cualquier escritura tardía |

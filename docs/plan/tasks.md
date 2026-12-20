@@ -49,7 +49,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 ### M2 — Cimientos (ninguna historia de M3 empieza antes de cerrar M2)
 - [x] T-012 Inquilinos, seguridad a nivel de fila, credenciales y autenticación
 - [x] T-013 Contrato OpenAPI, sobre de error, validación y límites
-- [ ] T-014 Idempotencia de escritura
+- [x] T-014 Idempotencia de escritura
 - [ ] T-015 Cola de trabajos y extracción asíncrona
 - [ ] T-016 Registro de consumo, tiempos por etapa y `/metrics`
 
@@ -352,8 +352,8 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-2 · **Decisión:** docs/architecture.md §6 (consistencia e idempotencia), ADR-0007
 - **Depende de:** T-013
 - **Leer antes:** docs/architecture.md#consistencia-e-idempotencia
-- **Tocar solo:** internal/store/migrations/0004_idempotency.sql, internal/store/idempotency.go, internal/httpapi/episodes.go, internal/httpapi/idempotency_test.go
-- **No tocar:** internal/store/episodes.go
+- **Tocar solo:** internal/store/migrations/0004_idempotency.sql, internal/store/idempotency.go, internal/httpapi/episodes.go, internal/httpapi/idempotency_test.go, mnemo.go, types.go, remember.go, internal/httpapi/errors.go, internal/httpapi/validate.go, internal/httpapi/contract_test.go, api/openapi.yaml, internal/store/episodes.go (solo quitar `InsertEpisodes`), internal/store/episodes_test.go, internal/store/isolation_test.go, internal/store/idempotency_test.go, internal/store/storetest/storetest.go, internal/httpapi/export_test.go, docs/architecture.md, docs/security-baseline.md, docs/quality-baseline.md, docs/open-questions.md, docs/plan/tasks.md (open-questions §3, fila T-014 de "Tocar solo")
+- **No tocar:** el resto de internal/store/episodes.go
 - **Hecho cuando:**
   - [ ] `idempotency_keys` lleva `subject_id text not null` (el sujeto del cuerpo), para que la purga la descubra, y su clave primaria es `(tenant_id, subject_id, key)` (ADR-0007, decisión 10).
   - [ ] La misma `Idempotency-Key` usada por dos sujetos distintos del mismo inquilino no produce conflicto entre ellos: cada uno recibe la respuesta de su propia escritura (`TestFR2_KeyScopedBySubject`).

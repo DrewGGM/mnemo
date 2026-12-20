@@ -10,12 +10,20 @@ type Message struct {
 	// OccurredAt is when the message was said, not when it is stored. If it
 	// is zero, Remember uses the time it receives the message.
 	OccurredAt time.Time
+	// Seq numbers the message in its session, from 1 without gaps, so that
+	// sending it again returns the stored episode. Zero numbers it after
+	// the session's last episode. In one call either no message has a seq
+	// or each has the one after the previous message's.
+	Seq int
 }
 
-// RememberResult identifies the episodes that Remember stored, in the order
-// of its messages.
+// RememberResult identifies the episodes of the messages of a Remember
+// call, in their order, whether this call or an earlier one stored them.
 type RememberResult struct {
 	EpisodeIDs [][16]byte
+	// Extracted reports that this call extracted the facts of the episodes
+	// it stored. A repeated call stores nothing and extracts nothing.
+	Extracted bool
 }
 
 // Episode is a stored message returned by Recall.
@@ -78,14 +86,23 @@ type Timings struct {
 type RememberOption func(*rememberOptions)
 
 type rememberOptions struct {
-	sessionID   string
-	extractWait time.Duration
+	sessionID      string
+	idempotencyKey string
+	extractWait    time.Duration
 }
 
 // WithSession stores the messages in session id. Sequence numbers are
 // consecutive within a session; without this option the session is "".
 func WithSession(id string) RememberOption {
 	return func(o *rememberOptions) { o.sessionID = id }
+}
+
+// WithIdempotencyKey makes a call repeated within 24 hours with key and the
+// same session and messages return the episodes of the first call and
+// store nothing; with others it is ErrIdempotencyConflict. The key is
+// scoped to the subject and is at most 256 bytes.
+func WithIdempotencyKey(key string) RememberOption {
+	return func(o *rememberOptions) { o.idempotencyKey = key }
 }
 
 // WaitForExtraction extracts facts from the stored messages before Remember

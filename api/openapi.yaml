@@ -39,12 +39,12 @@
         "x-mnemo-scope": "write",
         "parameters": [
           {"name": "wait", "in": "query", "description": "true waits up to 60 s for the extraction", "schema": {"type": "boolean"}},
-          {"name": "Idempotency-Key", "in": "header", "x-mnemo-task": "T-014", "description": "At most 256 bytes", "schema": {"type": "string"}}
+          {"name": "Idempotency-Key", "in": "header", "description": "At most 256 bytes. Repeated within 24 hours with the same body, the request gets the original body, with 202, and stores nothing; with another body, 409 IDEMPOTENCY_CONFLICT", "schema": {"type": "string"}}
         ],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesRequest"}}}},
         "responses": {
-          "200": {"description": "Stored and extracted (with wait=true)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
-          "202": {"description": "Stored; the extraction is queued or did not end", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
+          "200": {"description": "Stored and extracted by this request (with wait=true)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
+          "202": {"description": "Stored; the extraction is queued or did not end, or the request repeats one already stored and extracts nothing", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
           "401": {"$ref": "#/components/responses/Unauthenticated"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "409": {"$ref": "#/components/responses/Conflict"},
@@ -321,6 +321,7 @@
         "required": ["role", "content"],
         "additionalProperties": false,
         "properties": {
+          "seq": {"type": "integer", "minimum": 1, "maximum": 2147483647, "description": "Its number in the session, from 1 without gaps. Sent again with the same role and content, the stored episode is returned; with others, 409 EPISODE_CONFLICT. Without it the message is numbered after the session's last episode; either every message of a request has one, each the previous plus one, or none has"},
           "role": {"$ref": "#/components/schemas/Role"},
           "content": {"type": "string", "minLength": 1, "description": "At most 32768 bytes; more is 413"},
           "occurred_at": {"type": "string", "format": "date-time", "description": "RFC 3339 with a zone; the time of receipt if omitted"}

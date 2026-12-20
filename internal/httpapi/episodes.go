@@ -59,10 +59,10 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 	for i, id := range res.EpisodeIDs {
 		ids[i] = formatUUID(id)
 	}
-	// 200 only when this request extracted: a repeated one stores and
-	// extracts nothing, so it answers 202 even with ?wait=true.
+	// 200 only when nothing this request stored is left to extract: a
+	// repeated one stores nothing, so it answers 202 even with ?wait=true.
 	status := http.StatusAccepted
-	if res.Extracted {
+	if res.ExtractionDone {
 		status = http.StatusOK
 	}
 	d.respond(w, r, status, episodesResponse{EpisodeIDs: ids})

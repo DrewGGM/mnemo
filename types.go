@@ -21,9 +21,12 @@ type Message struct {
 // call, in their order, whether this call or an earlier one stored them.
 type RememberResult struct {
 	EpisodeIDs [][16]byte
-	// Extracted reports that this call extracted the facts of the episodes
-	// it stored. A repeated call stores nothing and extracts nothing.
-	Extracted bool
+	// ExtractionDone reports, with WaitForExtraction, that nothing this call
+	// stored is left to extract: it extracted those episodes, or there is no
+	// ChatModel to extract with. A repeated call stores nothing and reports
+	// false, because it cannot tell whether the first call's extraction
+	// succeeded.
+	ExtractionDone bool
 }
 
 // Episode is a stored message returned by Recall.

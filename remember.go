@@ -53,8 +53,8 @@ func (s *Scope) Remember(ctx context.Context, msgs []Message, opts ...RememberOp
 	if err != nil {
 		return RememberResult{}, err
 	}
-	extracted, err := s.extractNew(ctx, o, written.New)
-	return RememberResult{EpisodeIDs: written.IDs, Extracted: extracted}, err
+	done, err := s.extractNew(ctx, o, written.New)
+	return RememberResult{EpisodeIDs: written.IDs, ExtractionDone: done}, err
 }
 
 // embedEpisodes embeds the content of eps into them. The episodes before
@@ -78,10 +78,14 @@ func (s *Scope) embedEpisodes(ctx context.Context, eps []store.NewEpisode) error
 }
 
 // extractNew extracts the facts of ids, the episodes this call stored, if
-// the call waits for it and there is a ChatModel, and reports whether it did.
+// the call waits for it, and reports whether nothing of them is left to
+// extract (see RememberResult.ExtractionDone).
 func (s *Scope) extractNew(ctx context.Context, o rememberOptions, ids [][16]byte) (bool, error) {
-	if o.extractWait == 0 || s.m.chat == nil || len(ids) == 0 {
+	switch {
+	case o.extractWait == 0 || len(ids) == 0:
 		return false, nil
+	case s.m.chat == nil:
+		return true, nil
 	}
 	if err := s.extractFacts(ctx, o.sessionID, ids, o.extractWait); err != nil {
 		return false, fmt.Errorf("%w: %w", ErrExtraction, err)

@@ -43,7 +43,7 @@
         ],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesRequest"}}}},
         "responses": {
-          "200": {"description": "Stored and extracted by this request (with wait=true)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
+          "200": {"description": "Stored, and with wait=true nothing this request stored is left to extract", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
           "202": {"description": "Stored; the extraction is queued or did not end, or the request repeats one already stored and extracts nothing", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
           "401": {"$ref": "#/components/responses/Unauthenticated"},
           "403": {"$ref": "#/components/responses/Forbidden"},

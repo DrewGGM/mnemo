@@ -12,30 +12,48 @@ import (
 
 type principalKey struct{}
 
-// Authenticate serves next only to requests whose Authorization header
+// authenticate serves next only to requests whose Authorization header
 // carries a Bearer key that is valid and holds scope (read, write or
 // admin), and hands next the key's principal through the request context.
 // Without a valid key it answers 401 UNAUTHENTICATED, and 403 FORBIDDEN
-// when the key lacks scope (FR-19).
-func (d Deps) Authenticate(scope string, next http.HandlerFunc) http.HandlerFunc {
+// when the key lacks scope (FR-19). A key over its rate gets 429
+// RATE_LIMITED, whatever the route; so does a failed authentication from a
+// client address over its rate of failures, which never blocks a valid key.
+func (d Deps) authenticate(scope string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key, ok := bearer(r.Header.Get("Authorization"))
-		if !ok {
-			unauthenticated(w)
-			return
+		var p mnemo.Principal
+		err := mnemo.ErrUnauthenticated
+		if ok {
+			p, err = d.Memory.Authenticate(r.Context(), key)
 		}
-		p, err := d.Memory.Authenticate(r.Context(), key)
 		switch {
 		case errors.Is(err, mnemo.ErrUnauthenticated):
+			if wait := d.failures.take(clientAddr(r), d.now()); wait > 0 {
+				rateLimited(w, wait)
+				return
+			}
 			unauthenticated(w)
 		case err != nil:
 			d.fail(w, r, err)
-		case !slices.Contains(p.Scopes, scope):
-			writeError(w, http.StatusForbidden, "FORBIDDEN", "the credential lacks the "+scope+" scope")
-		default:
+		case d.withinRate(w, p):
+			if !slices.Contains(p.Scopes, scope) {
+				writeError(w, http.StatusForbidden, "FORBIDDEN", "the credential lacks the "+scope+" scope")
+				return
+			}
 			next(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
 		}
 	}
+}
+
+// withinRate spends a token of p's key, or answers 429 RATE_LIMITED and
+// returns false if it has none.
+func (d Deps) withinRate(w http.ResponseWriter, p mnemo.Principal) bool {
+	wait := d.keys.take(string(p.KeyID[:]), d.now())
+	if wait > 0 {
+		rateLimited(w, wait)
+	}
+	return wait == 0
 }
 
 // bearer returns the credential of an Authorization header with the
@@ -46,13 +64,8 @@ func bearer(header string) (string, bool) {
 	return credential, strings.EqualFold(scheme, "Bearer") && credential != ""
 }
 
-func unauthenticated(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", "Bearer")
-	writeError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "a valid Bearer credential is required")
-}
-
-// principal is the principal that Authenticate put in the request context.
-// A handler outside Authenticate gets the zero principal, whose tenant does
+// principal is the principal that authenticate put in the request context.
+// A handler outside authenticate gets the zero principal, whose tenant does
 // not exist and so reaches no row.
 func principal(r *http.Request) mnemo.Principal {
 	p, _ := r.Context().Value(principalKey{}).(mnemo.Principal)

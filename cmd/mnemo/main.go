@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,10 +32,14 @@ import (
 const (
 	readHeaderTimeout = 10 * time.Second
 	readTimeout       = 30 * time.Second
-	idleTimeout       = 120 * time.Second
-	shutdownTimeout   = 15 * time.Second
-	migrateTimeout    = 5 * time.Minute
-	adminTimeout      = 30 * time.Second
+	// writeTimeout counts from the end of the headers, so it covers reading
+	// the body (readTimeout), embedding and storing, and the 60 s that
+	// POST /v1/episodes?wait=true waits for the extraction.
+	writeTimeout    = 120 * time.Second
+	idleTimeout     = 120 * time.Second
+	shutdownTimeout = 15 * time.Second
+	migrateTimeout  = 5 * time.Minute
+	adminTimeout    = 30 * time.Second
 )
 
 // adminURLVar is read here and never by config.Load, so serve and mcp cannot
@@ -172,14 +177,24 @@ func runServe(ctx context.Context, getenv func(string) string, logger *slog.Logg
 	if err != nil {
 		return err
 	}
-	ready := func(ctx context.Context) error {
-		err := store.Ready(ctx, pool)
-		if err != nil {
+	return serve(ctx, cfg, httpapi.Deps{Ready: readiness(func(ctx context.Context) error { return store.Ready(ctx, pool) }, logger), Memory: mem, Logger: logger}, logger)
+}
+
+// readiness checks the database for /readyz, which takes no credential, so
+// it logs only when the answer changes: a probe loop against a database
+// that is down would otherwise flood the log.
+func readiness(check func(context.Context) error, logger *slog.Logger) func(context.Context) error {
+	var notReady atomic.Bool
+	return func(ctx context.Context) error {
+		err := check(ctx)
+		switch {
+		case err != nil && !notReady.Swap(true):
 			logger.Warn("not ready", "error", err)
+		case err == nil && notReady.Swap(false):
+			logger.Info("ready again")
 		}
 		return err
 	}
-	return serve(ctx, cfg, httpapi.Deps{Ready: ready, Memory: mem, Logger: logger}, logger)
 }
 
 // runMCP serves MCP over stdin and stdout, so every log line goes to
@@ -257,6 +272,7 @@ func serve(ctx context.Context, cfg config.Config, deps httpapi.Deps, logger *sl
 		Handler:           httpapi.NewServer(deps),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
+		WriteTimeout:      writeTimeout,
 		IdleTimeout:       idleTimeout,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}

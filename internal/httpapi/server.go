@@ -4,10 +4,7 @@ package httpapi
 import (
 	"context"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/netip"
-	"strings"
 	"time"
 
 	"github.com/DrewGGM/mnemo"
@@ -26,6 +23,11 @@ type Deps struct {
 	Memory *mnemo.Memory
 	// Logger records the errors that a response hides. Nil discards them.
 	Logger *slog.Logger
+
+	// keys and failures are the rate limiters that NewServer creates, and
+	// now their clock, time.Now unless a test stops it.
+	keys, failures *limiter
+	now            func() time.Time
 }
 
 // NewServer returns the handler for every route of the service.
@@ -33,40 +35,38 @@ func NewServer(deps Deps) http.Handler {
 	if deps.Logger == nil {
 		deps.Logger = slog.New(slog.DiscardHandler)
 	}
+	if deps.now == nil {
+		deps.now = time.Now
+	}
+	deps.keys = newLimiter(keyRate, keyBurst)
+	deps.failures = newLimiter(failRate, failBurst)
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", healthz)
-	mux.HandleFunc("GET /readyz", readyz(deps.Ready))
-	mux.HandleFunc("POST /v1/episodes", loopbackOnly(deps.Authenticate("write", deps.postEpisodes)))
-	mux.HandleFunc("POST /v1/recall", loopbackOnly(deps.Authenticate("read", deps.postRecall)))
-	mux.HandleFunc("GET /v1/facts/{id}", loopbackOnly(deps.Authenticate("read", deps.getFact)))
+	for _, rt := range deps.routes() {
+		h := rt.handler
+		if rt.scope != "" {
+			h = deps.authenticate(rt.scope, h)
+		}
+		mux.HandleFunc(rt.method+" "+rt.pattern, h)
+	}
 	return mux
 }
 
-// loopbackOnly serves only requests whose Host names the loopback interface:
-// a web page that rebinds its own DNS name to 127.0.0.1 is same-origin with
-// the service but sends its own name as Host (TH-3). The Bearer credential
-// also stops such a page, which cannot know the key; whether to keep this
-// rule or make the allowed hosts configurable is open (open-questions §3).
-func loopbackOnly(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !isLoopbackHost(r.Host) {
-			writeError(w, http.StatusMisdirectedRequest, "MISDIRECTED_REQUEST", "Host must name the loopback interface")
-			return
-		}
-		next(w, r)
-	}
+// route is one row of the route table, which api/openapi.yaml mirrors
+// (TestContract_RoutesMatchOpenAPI). scope is the one a key needs; routes
+// without a scope take no credential.
+type route struct {
+	method, pattern, scope string
+	handler                http.HandlerFunc
 }
 
-func isLoopbackHost(host string) bool {
-	name, _, err := net.SplitHostPort(host)
-	if err != nil {
-		name = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+func (d Deps) routes() []route {
+	return []route{
+		{http.MethodGet, "/healthz", "", healthz},
+		{http.MethodGet, "/readyz", "", readyz(d.Ready)},
+		{http.MethodPost, "/v1/episodes", "write", d.postEpisodes},
+		{http.MethodPost, "/v1/recall", "read", d.postRecall},
+		{http.MethodGet, "/v1/facts/{id}", "read", d.getFact},
 	}
-	if strings.EqualFold(name, "localhost") {
-		return true
-	}
-	ip, err := netip.ParseAddr(name)
-	return err == nil && ip.IsLoopback()
 }
 
 // healthz reports liveness only: it never touches the database, so an

@@ -262,8 +262,8 @@ func postEpisodes(t *testing.T, mem *mnemo.Memory, subject, path string) *httpte
 	return rec
 }
 
-// jsonRequest is a JSON POST to path from loopback, as /v1 requires, with a
-// read and write key of devTenant.
+// jsonRequest is a JSON POST to path with a read and write key of
+// devTenant.
 func jsonRequest(t *testing.T, path, body string) *http.Request {
 	t.Helper()
 	key, err := store.CreateKey(t.Context(), testURL("MNEMO_TEST_ADMIN_DATABASE_URL", "mnemo_admin"), devTenant, []string{"read", "write"}, nil)

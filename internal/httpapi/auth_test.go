@@ -58,7 +58,6 @@ func serveWith(t *testing.T, mem *mnemo.Memory, method, path, authorization, bod
 	t.Helper()
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
-	req.Host = "127.0.0.1:8080"
 	req.Header.Set("Content-Type", "application/json")
 	if authorization != "" {
 		req.Header.Set("Authorization", authorization)
@@ -105,23 +104,19 @@ func TestAuth_StorageUnavailableReturns503(t *testing.T) {
 	}
 }
 
-// A page that rebinds its own DNS name to 127.0.0.1 is same-origin with the
-// service, but its requests carry its own name as Host (TH-3). The Host is
-// checked before the key, so no request here needs one.
-func TestServer_NonLoopbackHostReturns421(t *testing.T) {
+// The Host header is not checked: a deployment behind a proxy serves its
+// own name, and the Bearer key already stops a page that rebinds its DNS
+// name to the service, which cannot know the key (TH-3).
+func TestServer_AnyHostReachesAuthentication(t *testing.T) {
 	handler := httpapi.NewServer(httpapi.Deps{Memory: memoryWithoutDatabase(t)})
-	for _, host := range []string{"attacker.example:8080", "attacker.example", "192.168.1.10:8080", "127.0.0.1.attacker.example", ""} {
+	for _, host := range []string{"memory.example.com", "192.168.1.10:8080", "127.0.0.1:8080", ""} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/recall", strings.NewReader(`{"subject":"s","query":"x","max_tokens":100}`))
 		req.Host = host
 		req.Header.Set("Content-Type", "application/json")
 		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusMisdirectedRequest {
-			t.Errorf("Host %q: status = %d, want %d", host, rec.Code, http.StatusMisdirectedRequest)
-			continue
-		}
-		if code := errorCode(t, rec); code != "MISDIRECTED_REQUEST" {
-			t.Errorf("Host %q: error code = %q, want MISDIRECTED_REQUEST", host, code)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Host %q: status = %d, want 401", host, rec.Code)
 		}
 	}
 }

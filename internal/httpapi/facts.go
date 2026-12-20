@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"encoding/hex"
-	"errors"
 	"net/http"
 
 	"github.com/DrewGGM/mnemo"
@@ -13,23 +12,15 @@ import (
 func (d Deps) getFact(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseUUID(r.PathValue("id"))
 	if !ok {
-		factNotFound(w)
+		d.fail(w, r, mnemo.ErrNotFound)
 		return
 	}
 	f, err := d.Memory.Fact(r.Context(), principal(r), id)
-	if errors.Is(err, mnemo.ErrNotFound) {
-		factNotFound(w)
-		return
-	}
 	if err != nil {
 		d.fail(w, r, err)
 		return
 	}
 	d.respond(w, r, http.StatusOK, toFactJSON(f))
-}
-
-func factNotFound(w http.ResponseWriter) {
-	writeError(w, http.StatusNotFound, "NOT_FOUND", "fact not found")
 }
 
 // parseUUID reads the canonical form that formatUUID writes.

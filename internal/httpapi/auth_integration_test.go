@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -46,6 +47,18 @@ type server struct {
 
 func newServer(t *testing.T, chat mnemo.ChatModel) server {
 	t.Helper()
+	return serverWith(t, chat, func(d httpapi.Deps) httpapi.Deps { return d })
+}
+
+// stoppedServer is newServer with the clock of its rate limiters stopped.
+func stoppedServer(t *testing.T) server {
+	t.Helper()
+	at := time.Date(2026, 3, 10, 15, 4, 0, 0, time.UTC)
+	return serverWith(t, nil, func(d httpapi.Deps) httpapi.Deps { return httpapi.Stopped(d, at) })
+}
+
+func serverWith(t *testing.T, chat mnemo.ChatModel, adjust func(httpapi.Deps) httpapi.Deps) server {
+	t.Helper()
 	pool, err := pgxpool.New(t.Context(), storetest.AppURL())
 	if err != nil {
 		t.Fatalf("pgxpool.New: %v", err)
@@ -57,14 +70,13 @@ func newServer(t *testing.T, chat mnemo.ChatModel) server {
 	}
 	var log bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	return server{handler: httpapi.NewServer(httpapi.Deps{Memory: mem, Logger: logger}), log: &log}
+	return server{handler: httpapi.NewServer(adjust(httpapi.Deps{Memory: mem, Logger: logger})), log: &log}
 }
 
 func (s server) do(t *testing.T, key, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
-	req.Host = "127.0.0.1:8080"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+key)
 	s.handler.ServeHTTP(rec, req)
@@ -106,7 +118,6 @@ func TestAuth_ValidKeyReachesTheRoutes(t *testing.T) {
 	wantStatus(t, s.do(t, key, http.MethodPost, "/v1/episodes", episodesBody(subject)), "POST /v1/episodes", http.StatusAccepted, "")
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/recall", strings.NewReader(recallBody(subject)))
-	req.Host = "127.0.0.1:8080"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "bearer "+key) // the scheme is case-insensitive (RFC 9110 §11.1)
 	s.handler.ServeHTTP(rec, req)
@@ -197,4 +208,36 @@ func TestAuth_KeyNeverLogged(t *testing.T) {
 			t.Errorf("the log contains the secret of a key:\n%s", s.log)
 		}
 	}
+}
+
+// The bucket of failed authentications of an address never refuses a valid
+// key from that address: behind a proxy every client shares one address.
+func TestLimits_FailuresDoNotBlockAValidKey(t *testing.T) {
+	s := stoppedServer(t)
+	key := storetest.Key(t, storetest.Tenant(t), "", "read", "write")
+	for range 30 {
+		s.do(t, "mnemo_bad", http.MethodPost, "/v1/recall", recallBody(newSubject(t)))
+	}
+	wantStatus(t, s.do(t, "mnemo_bad", http.MethodPost, "/v1/recall", recallBody(newSubject(t))),
+		"a failure past the bucket", http.StatusTooManyRequests, "RATE_LIMITED")
+	wantStatus(t, s.do(t, key, http.MethodPost, "/v1/recall", recallBody(newSubject(t))),
+		"a valid key from the same address", http.StatusOK, "")
+}
+
+// The key's bucket counts every request it authenticates, so a key that
+// lacks the route's scope gets 403 until the bucket is empty, then 429.
+func TestLimits_KeyOverItsRateReturns429OverHTTP(t *testing.T) {
+	s := stoppedServer(t)
+	key := storetest.Key(t, storetest.Tenant(t), "", "read")
+	subject := newSubject(t)
+	for i := range 100 {
+		if rec := s.do(t, key, http.MethodPost, "/v1/episodes", episodesBody(subject)); rec.Code != http.StatusForbidden {
+			t.Fatalf("request %d of a read key on a write route: status = %d, want 403", i+1, rec.Code)
+		}
+	}
+	rec := s.do(t, key, http.MethodPost, "/v1/recall", recallBody(subject))
+	if rec.Header().Get("Retry-After") == "" {
+		t.Error("the 429 has no Retry-After")
+	}
+	wantStatus(t, rec, "the request after the burst", http.StatusTooManyRequests, "RATE_LIMITED")
 }

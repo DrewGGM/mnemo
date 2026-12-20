@@ -48,7 +48,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 
 ### M2 — Cimientos (ninguna historia de M3 empieza antes de cerrar M2)
 - [x] T-012 Inquilinos, seguridad a nivel de fila, credenciales y autenticación
-- [ ] T-013 Contrato OpenAPI, sobre de error, validación y límites
+- [x] T-013 Contrato OpenAPI, sobre de error, validación y límites
 - [ ] T-014 Idempotencia de escritura
 - [ ] T-015 Cola de trabajos y extracción asíncrona
 - [ ] T-016 Registro de consumo, tiempos por etapa y `/metrics`
@@ -334,10 +334,10 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-11 (forma de la respuesta), FR-19 (404 uniforme) · **Decisión:** docs/architecture.md §7
 - **Depende de:** T-012
 - **Leer antes:** docs/architecture.md#7-api-del-servicio · docs/security-baseline.md#7-controles-revisados-contra-asvs-nivel-2
-- **Tocar solo:** api/openapi.yaml, internal/httpapi/errors.go, internal/httpapi/validate.go, internal/httpapi/limits.go, internal/httpapi/contract_test.go
+- **Tocar solo:** api/openapi.yaml, internal/httpapi/errors.go, internal/httpapi/validate.go, internal/httpapi/limits.go, internal/httpapi/contract_test.go, internal/httpapi/server.go, internal/httpapi/auth.go, internal/httpapi/episodes.go, internal/httpapi/recall.go, internal/httpapi/auth_test.go, internal/httpapi/auth_integration_test.go, internal/httpapi/episodes_test.go, internal/httpapi/facts.go, internal/httpapi/limits_test.go, internal/httpapi/export_test.go, cmd/mnemo/main.go, cmd/mnemo/main_test.go, facts_test.go, README.md, docs/architecture.md, docs/security-baseline.md, docs/open-questions.md, docs/plan/README.md, docs/plan/tasks.md (open-questions §3, fila T-013 de "Tocar solo")
 - **No tocar:** mnemo.go, internal/store/**
 - **Interfaces:**
-  - *Produce:* `httpapi.WriteError(w, err)` que traduce `mnemo.ErrNotFound`, `mnemo.ErrConflict`, `mnemo.ErrInvalidState`, `mnemo.ErrForbidden` y errores de validación al sobre `{"error":{"code","message","details"}}`; tabla de rutas `httpapi.Routes` con método, patrón y ámbito, de la que salen el enrutado y la prueba de contrato.
+  - *Produce:* `httpapi.WriteError(w, err)` que traduce `mnemo.ErrInvalidInput`, `mnemo.ErrNotFound`, `mnemo.ErrUnavailable` y errores de validación al sobre `{"error":{"code","message","details"}}` (`ErrConflict` llega con T-014 e `ErrInvalidState` con T-025; open-questions §3, fila T-013 de "Tocar solo"); tabla de rutas `routes()` con método, patrón y ámbito, de la que salen el enrutado y la prueba de contrato.
 - **Hecho cuando:**
   - [ ] `api/openapi.yaml` describe todas las rutas de docs/architecture.md §7 con sus esquemas, códigos y el sobre de error, antes de implementar las que faltan.
   - [ ] `TestContract_RoutesMatchOpenAPI` falla si una ruta implementada no está en el archivo o al revés (las rutas aún no implementadas se listan en una lista de pendientes dentro de la prueba, que debe quedar vacía al cerrar M3).

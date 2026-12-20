@@ -8,9 +8,10 @@ import (
 )
 
 type recallRequest struct {
-	Subject   string `json:"subject"`
-	Query     string `json:"query"`
-	MaxTokens int    `json:"max_tokens"`
+	Subject string `json:"subject"`
+	Query   string `json:"query"`
+	// MaxTokens is nil when the field is absent, which takes the default.
+	MaxTokens *int `json:"max_tokens"`
 	// Sources is nil when the field is absent, which searches every source.
 	Sources []string `json:"sources"`
 }
@@ -70,13 +71,17 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if err := validateRecall(req); err != nil {
+		WriteError(w, err)
+		return
+	}
 	scope := scopeFor(w, r, d.Memory, req.Subject)
 	if scope == nil {
 		return
 	}
 	var opts []mnemo.RecallOption
-	if req.MaxTokens != 0 {
-		opts = append(opts, mnemo.MaxTokens(req.MaxTokens))
+	if req.MaxTokens != nil {
+		opts = append(opts, mnemo.MaxTokens(*req.MaxTokens))
 	}
 	if req.Sources != nil {
 		sources := make([]mnemo.Source, len(req.Sources))

@@ -1,0 +1,490 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "mnemo",
+    "version": "0.1.0",
+    "description": "Long-term memory for LLM agents. This file is JSON, which is valid YAML, so the contract test reads it with encoding/json and no YAML parser. A parameter or property marked x-mnemo-task is part of the contract but not served until that task lands: until then a request field so marked answers 422 VALIDATION_FAILED, a header so marked is ignored and a response field so marked is absent. An operation so marked is not served until that task lands. Lengths are counted in bytes of UTF-8, which JSON Schema cannot state, so they are in the descriptions."
+  },
+  "servers": [{"url": "http://127.0.0.1:8080"}],
+  "security": [{"bearer": []}],
+  "paths": {
+    "/healthz": {
+      "get": {
+        "summary": "Liveness; never touches the database",
+        "security": [],
+        "responses": {"200": {"description": "Alive", "content": {"text/plain": {"schema": {"type": "string"}}}}}
+      }
+    },
+    "/readyz": {
+      "get": {
+        "summary": "Readiness: the database answers and is at the latest migration",
+        "security": [],
+        "responses": {
+          "200": {"description": "Ready", "content": {"text/plain": {"schema": {"type": "string"}}}},
+          "503": {"description": "Not ready; the cause is logged, never returned", "content": {"text/plain": {"schema": {"type": "string"}}}}
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "x-mnemo-task": "T-016",
+        "summary": "Metrics in the Prometheus text format",
+        "security": [],
+        "responses": {"200": {"description": "Metrics", "content": {"text/plain": {"schema": {"type": "string"}}}}}
+      }
+    },
+    "/v1/episodes": {
+      "post": {
+        "summary": "Store messages of a subject as episodes and queue their extraction",
+        "x-mnemo-scope": "write",
+        "parameters": [
+          {"name": "wait", "in": "query", "description": "true waits up to 60 s for the extraction", "schema": {"type": "boolean"}},
+          {"name": "Idempotency-Key", "in": "header", "x-mnemo-task": "T-014", "description": "At most 256 bytes", "schema": {"type": "string"}}
+        ],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesRequest"}}}},
+        "responses": {
+          "200": {"description": "Stored and extracted (with wait=true)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
+          "202": {"description": "Stored; the extraction is queued or did not end", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EpisodesResponse"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/ValidationFailed"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/recall": {
+      "post": {
+        "summary": "Recall the memory of a subject for a query; mutates nothing visible",
+        "x-mnemo-scope": "read",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RecallRequest"}}}},
+        "responses": {
+          "200": {"description": "Recalled memory", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RecallResponse"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "413": {"$ref": "#/components/responses/PayloadTooLarge"},
+          "415": {"$ref": "#/components/responses/UnsupportedMediaType"},
+          "422": {"$ref": "#/components/responses/ValidationFailed"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/subjects/{subject}/facts": {
+      "get": {
+        "x-mnemo-task": "T-020",
+        "summary": "List the facts of a subject, paginated by cursor",
+        "x-mnemo-scope": "read",
+        "parameters": [
+          {"$ref": "#/components/parameters/Subject"},
+          {"name": "status", "in": "query", "schema": {"$ref": "#/components/schemas/FactStatus"}},
+          {"name": "entity", "in": "query", "schema": {"type": "string"}},
+          {"name": "as_of", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+          {"name": "cursor", "in": "query", "schema": {"type": "string"}},
+          {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}}
+        ],
+        "responses": {
+          "200": {"description": "A page of facts", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/FactPage"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "422": {"$ref": "#/components/responses/ValidationFailed"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/subjects/{subject}/timeline": {
+      "get": {
+        "x-mnemo-task": "T-020",
+        "summary": "The chain of facts of an entity ordered by validity, superseded ones included",
+        "x-mnemo-scope": "read",
+        "parameters": [
+          {"$ref": "#/components/parameters/Subject"},
+          {"name": "entity", "in": "query", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {"description": "The timeline", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Timeline"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "422": {"$ref": "#/components/responses/ValidationFailed"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/facts/{id}": {
+      "get": {
+        "summary": "A fact with its sources; 404 alike for a missing fact and for one out of the credential's reach",
+        "x-mnemo-scope": "read",
+        "parameters": [{"$ref": "#/components/parameters/FactID"}],
+        "responses": {
+          "200": {"description": "The fact", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Fact"}, {"type": "object", "properties": {"chain": {"type": "array", "items": {"$ref": "#/components/schemas/Fact"}, "description": "The other facts of its chain", "x-mnemo-task": "T-020"}}}]}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/facts/{id}/retract": {
+      "post": {
+        "x-mnemo-task": "T-028",
+        "summary": "Retract a fact, with a reason that the audit log keeps",
+        "x-mnemo-scope": "write",
+        "parameters": [{"$ref": "#/components/parameters/FactID"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/RetractRequest"}}}},
+        "responses": {
+          "200": {"description": "Retracted, or already retracted", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Fact"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "422": {"$ref": "#/components/responses/ValidationFailed"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/facts/{id}/release": {
+      "post": {
+        "x-mnemo-task": "T-025",
+        "summary": "Release a quarantined fact to active",
+        "x-mnemo-scope": "admin",
+        "parameters": [{"$ref": "#/components/parameters/FactID"}],
+        "responses": {
+          "200": {"description": "Released", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Fact"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/subjects/{subject}/consolidate": {
+      "post": {
+        "x-mnemo-task": "T-026",
+        "summary": "Queue the consolidation of a subject; one job per subject and UTC day",
+        "x-mnemo-scope": "write",
+        "parameters": [{"$ref": "#/components/parameters/Subject"}],
+        "responses": {
+          "202": {"description": "Queued, or the job of the day", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JobRef"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/subjects/{subject}/forget": {
+      "post": {
+        "x-mnemo-task": "T-027",
+        "summary": "Queue the decay pass of a subject; one job per subject and UTC day",
+        "x-mnemo-scope": "write",
+        "parameters": [{"$ref": "#/components/parameters/Subject"}],
+        "responses": {
+          "202": {"description": "Queued, or the job of the day", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JobRef"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/subjects/{subject}/export": {
+      "get": {
+        "x-mnemo-task": "T-028",
+        "summary": "Export the memory of a subject as NDJSON: one line per episode, fact (with its chain) and entity",
+        "x-mnemo-scope": "read",
+        "parameters": [{"$ref": "#/components/parameters/Subject"}],
+        "responses": {
+          "200": {"description": "The export", "content": {"application/x-ndjson": {"schema": {"type": "string"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/subjects/{subject}": {
+      "delete": {
+        "x-mnemo-task": "T-028",
+        "summary": "Purge a subject from every table; idempotent",
+        "x-mnemo-scope": "admin",
+        "parameters": [{"$ref": "#/components/parameters/Subject"}],
+        "responses": {
+          "200": {"description": "The deletion receipt", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeletionReceipt"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/jobs/{id}": {
+      "get": {
+        "x-mnemo-task": "T-015",
+        "summary": "The state and result of a job",
+        "x-mnemo-scope": "read",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {
+          "200": {"description": "The job", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Job"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    },
+    "/v1/usage": {
+      "get": {
+        "x-mnemo-task": "T-016",
+        "summary": "Model calls and tokens of the credential's tenant, grouped by operation or model",
+        "x-mnemo-scope": "read",
+        "parameters": [
+          {"name": "from", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+          {"name": "to", "in": "query", "schema": {"type": "string", "format": "date-time"}},
+          {"name": "group_by", "in": "query", "schema": {"type": "string", "enum": ["operation", "model"], "default": "operation"}}
+        ],
+        "responses": {
+          "200": {"description": "Usage", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UsageReport"}}}},
+          "401": {"$ref": "#/components/responses/Unauthenticated"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "422": {"$ref": "#/components/responses/ValidationFailed"},
+          "429": {"$ref": "#/components/responses/RateLimited"},
+          "500": {"$ref": "#/components/responses/Internal"},
+          "503": {"$ref": "#/components/responses/Unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearer": {"type": "http", "scheme": "bearer", "description": "mnemo_<8 hex>_<secret>, created with `mnemo key create`"}
+    },
+    "parameters": {
+      "Subject": {"name": "subject", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Identifier"}},
+      "FactID": {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}}
+    },
+    "responses": {
+      "Unauthenticated": {"description": "Missing, malformed, unknown or revoked key (UNAUTHENTICATED)", "headers": {"WWW-Authenticate": {"schema": {"type": "string", "const": "Bearer"}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+      "Forbidden": {"description": "The key lacks the route's scope or is bound to another subject (FORBIDDEN)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+      "NotFound": {"description": "Missing, or out of the credential's reach (NOT_FOUND)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+      "Conflict": {"description": "IDEMPOTENCY_CONFLICT, EPISODE_CONFLICT or INVALID_STATE", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+      "PayloadTooLarge": {"description": "A body over 1 MiB, or a message over 32768 bytes (PAYLOAD_TOO_LARGE)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+      "UnsupportedMediaType": {"description": "The body is not application/json (UNSUPPORTED_MEDIA_TYPE)", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+      "ValidationFailed": {"description": "VALIDATION_FAILED, or INVALID_OCCURRED_AT for an occurred_at more than 24 h ahead of the server's clock", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+      "RateLimited": {"description": "The key is over its rate, or the client address over its rate of failed authentications (RATE_LIMITED)", "headers": {"Retry-After": {"description": "Seconds", "schema": {"type": "integer", "minimum": 1}}}, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+      "Internal": {"description": "INTERNAL; the cause is logged, never returned", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
+      "Unavailable": {"description": "The database or a required model did not answer in time (UNAVAILABLE); retrying may succeed", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}}
+    },
+    "schemas": {
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message", "details"],
+            "properties": {
+              "code": {"type": "string", "enum": ["UNAUTHENTICATED", "FORBIDDEN", "NOT_FOUND", "IDEMPOTENCY_CONFLICT", "EPISODE_CONFLICT", "INVALID_STATE", "PAYLOAD_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE", "VALIDATION_FAILED", "INVALID_OCCURRED_AT", "RATE_LIMITED", "INTERNAL", "UNAVAILABLE"]},
+              "message": {"type": "string"},
+              "details": {"type": "object"}
+            }
+          }
+        }
+      },
+      "Identifier": {"type": "string", "minLength": 1, "description": "At most 256 bytes of UTF-8 without NUL"},
+      "Role": {"type": "string", "enum": ["user", "assistant", "tool", "system"]},
+      "Trust": {"type": "string", "enum": ["user", "assistant", "untrusted"]},
+      "FactStatus": {"type": "string", "enum": ["active", "superseded", "retracted", "archived", "quarantined"]},
+      "Source": {"type": "string", "enum": ["facts.vector", "facts.fts", "facts.graph", "episodes.vector", "episodes.fts"]},
+      "Message": {
+        "type": "object",
+        "required": ["role", "content"],
+        "additionalProperties": false,
+        "properties": {
+          "role": {"$ref": "#/components/schemas/Role"},
+          "content": {"type": "string", "minLength": 1, "description": "At most 32768 bytes; more is 413"},
+          "occurred_at": {"type": "string", "format": "date-time", "description": "RFC 3339 with a zone; the time of receipt if omitted"}
+        }
+      },
+      "EpisodesRequest": {
+        "type": "object",
+        "required": ["subject", "messages"],
+        "additionalProperties": false,
+        "properties": {
+          "subject": {"$ref": "#/components/schemas/Identifier"},
+          "session_id": {"type": "string", "description": "At most 256 bytes; \"\" if omitted"},
+          "messages": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"$ref": "#/components/schemas/Message"}}
+        }
+      },
+      "EpisodesResponse": {
+        "type": "object",
+        "required": ["episode_ids"],
+        "properties": {
+          "episode_ids": {"type": "array", "items": {"type": "string", "format": "uuid"}},
+          "job_id": {"type": "string", "format": "uuid", "x-mnemo-task": "T-015"}
+        }
+      },
+      "RecallRequest": {
+        "type": "object",
+        "required": ["subject", "query"],
+        "additionalProperties": false,
+        "properties": {
+          "subject": {"$ref": "#/components/schemas/Identifier"},
+          "query": {"type": "string", "minLength": 1, "description": "At most 32768 bytes"},
+          "max_tokens": {"type": "integer", "minimum": 1, "maximum": 16000, "default": 1500},
+          "sources": {"type": "array", "minItems": 1, "items": {"$ref": "#/components/schemas/Source"}, "description": "Every source if omitted; facts.fts, facts.graph and episodes.fts arrive with T-021 and T-022"},
+          "as_of": {"type": "string", "format": "date-time", "x-mnemo-task": "T-020"},
+          "include_history": {"type": "boolean", "default": false, "x-mnemo-task": "T-020"},
+          "rerank": {"type": "boolean", "default": false, "x-mnemo-task": "T-023"},
+          "include_untrusted": {"type": "boolean", "default": false, "x-mnemo-task": "T-025"},
+          "track_access": {"type": "boolean", "default": true, "x-mnemo-task": "T-027"}
+        }
+      },
+      "FactSource": {
+        "type": "object",
+        "required": ["episode_id", "session_id", "seq", "occurred_at", "role"],
+        "properties": {
+          "episode_id": {"type": ["string", "null"], "format": "uuid", "description": "null once the episode no longer exists"},
+          "session_id": {"type": "string"},
+          "seq": {"type": "integer"},
+          "occurred_at": {"type": "string", "format": "date-time"},
+          "role": {"type": "string"}
+        }
+      },
+      "Fact": {
+        "type": "object",
+        "required": ["id", "statement", "predicate", "valid_from", "valid_to", "status", "trust", "sources"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "statement": {"type": "string"},
+          "predicate": {"type": "string"},
+          "valid_from": {"type": ["string", "null"], "format": "date-time"},
+          "valid_to": {"type": ["string", "null"], "format": "date-time"},
+          "status": {"$ref": "#/components/schemas/FactStatus"},
+          "trust": {"$ref": "#/components/schemas/Trust"},
+          "sources": {"type": "array", "items": {"$ref": "#/components/schemas/FactSource"}}
+        }
+      },
+      "ScoredFact": {
+        "allOf": [{"$ref": "#/components/schemas/Fact"}, {"type": "object", "required": ["score"], "properties": {"score": {"type": "number"}}}]
+      },
+      "Episode": {
+        "type": "object",
+        "required": ["id", "session_id", "seq", "role", "content", "occurred_at", "score"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "session_id": {"type": "string"},
+          "seq": {"type": "integer"},
+          "role": {"type": "string"},
+          "content": {"type": "string"},
+          "occurred_at": {"type": "string", "format": "date-time"},
+          "score": {"type": "number"}
+        }
+      },
+      "RecallResponse": {
+        "type": "object",
+        "required": ["facts", "episodes", "timings_ms"],
+        "properties": {
+          "facts": {"type": "array", "items": {"$ref": "#/components/schemas/ScoredFact"}},
+          "episodes": {"type": "array", "items": {"$ref": "#/components/schemas/Episode"}},
+          "context": {"type": "string", "description": "<memory>…</memory>, one line per item", "x-mnemo-task": "T-024"},
+          "no_evidence": {"type": "boolean", "x-mnemo-task": "T-024"},
+          "sources": {"type": "array", "items": {"$ref": "#/components/schemas/Source"}, "description": "The sources searched", "x-mnemo-task": "T-021"},
+          "degraded": {"type": "array", "items": {"type": "string"}, "x-mnemo-task": "T-021"},
+          "usage": {"type": "object", "additionalProperties": {"type": "integer"}, "x-mnemo-task": "T-016"},
+          "timings_ms": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Milliseconds per stage: embed, candidates, total, and later fuse, rerank and assemble"}
+        }
+      },
+      "FactPage": {
+        "type": "object",
+        "required": ["facts", "next_cursor"],
+        "properties": {
+          "facts": {"type": "array", "maxItems": 200, "items": {"$ref": "#/components/schemas/Fact"}},
+          "next_cursor": {"type": ["string", "null"]}
+        }
+      },
+      "Timeline": {
+        "type": "object",
+        "required": ["entity", "facts"],
+        "properties": {
+          "entity": {"type": "string"},
+          "facts": {"type": "array", "items": {"$ref": "#/components/schemas/Fact"}}
+        }
+      },
+      "RetractRequest": {
+        "type": "object",
+        "required": ["reason"],
+        "additionalProperties": false,
+        "properties": {"reason": {"type": "string", "minLength": 1, "maxLength": 2048}}
+      },
+      "JobRef": {
+        "type": "object",
+        "required": ["job_id"],
+        "properties": {"job_id": {"type": "string", "format": "uuid"}}
+      },
+      "Job": {
+        "type": "object",
+        "required": ["id", "kind", "status", "attempts"],
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "kind": {"type": "string", "enum": ["extract", "embed", "consolidate", "forget", "purge"]},
+          "status": {"type": "string", "enum": ["queued", "running", "done", "failed", "cancelled"]},
+          "attempts": {"type": "integer"},
+          "error": {"type": ["string", "null"]},
+          "result": {},
+          "created_at": {"type": "string", "format": "date-time"},
+          "finished_at": {"type": ["string", "null"], "format": "date-time"}
+        }
+      },
+      "DeletionReceipt": {
+        "type": "object",
+        "required": ["subject_ref", "deleted", "at"],
+        "properties": {
+          "subject_ref": {"type": "string", "description": "hex of sha256(tenant_id || subject_id)"},
+          "deleted": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Rows deleted per table"},
+          "at": {"type": "string", "format": "date-time"}
+        }
+      },
+      "UsageReport": {
+        "type": "object",
+        "required": ["group_by", "groups"],
+        "properties": {
+          "group_by": {"type": "string", "enum": ["operation", "model"]},
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["key", "calls", "input_tokens", "output_tokens"],
+              "properties": {
+                "key": {"type": "string"},
+                "calls": {"type": "integer"},
+                "input_tokens": {"type": "integer"},
+                "output_tokens": {"type": "integer"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # mnemo — arquitectura
 
-Estado: aceptada para implementación · Última revisión: 2026-12-08 (cierre de M1: códigos 415 y 421 de §7)
+Estado: aceptada para implementación · Última revisión: 2026-12-20 (T-013: sin regla de `Host` y límites de tasa en §7)
 
 Requisitos en [prd.md](prd.md). Decisiones irreversibles en [adr/](adr/README.md).
 
@@ -436,9 +436,9 @@ Sobre de error único, nunca 200 con error:
 {"error": {"code": "IDEMPOTENCY_CONFLICT", "message": "…", "details": {}}}
 ```
 
-Códigos: `UNAUTHENTICATED` 401 · `FORBIDDEN` 403 (ámbito insuficiente o sujeto distinto del de la credencial) · `NOT_FOUND` 404 · `IDEMPOTENCY_CONFLICT`, `EPISODE_CONFLICT`, `INVALID_STATE` 409 · `PAYLOAD_TOO_LARGE` 413 · `UNSUPPORTED_MEDIA_TYPE` 415 (cuerpo que no es `application/json`) · `MISDIRECTED_REQUEST` 421 (`Host` que no nombra la interfaz de bucle local) · `VALIDATION_FAILED`, `INVALID_OCCURRED_AT` 422 · `RATE_LIMITED` 429 con `Retry-After` · `INTERNAL` 500 · `UNAVAILABLE` 503.
+Códigos: `UNAUTHENTICATED` 401 · `FORBIDDEN` 403 (ámbito insuficiente o sujeto distinto del de la credencial) · `NOT_FOUND` 404 · `IDEMPOTENCY_CONFLICT`, `EPISODE_CONFLICT`, `INVALID_STATE` 409 · `PAYLOAD_TOO_LARGE` 413 · `UNSUPPORTED_MEDIA_TYPE` 415 (cuerpo que no es `application/json`) · `VALIDATION_FAILED`, `INVALID_OCCURRED_AT` 422 · `RATE_LIMITED` 429 con `Retry-After` · `INTERNAL` 500 · `UNAVAILABLE` 503.
 
-Desde el cierre de M1, `/v1` solo lee cuerpos `application/json` y solo atiende un `Host` de bucle local (`localhost` o una IP de bucle local, con cualquier puerto): sin credencial, una página web podría escribir con un `POST` simple de otro origen o leer con *DNS rebinding* (TH-3). T-012/T-013 sustituyen la regla del `Host` por una lista configurable cuando exista la credencial.
+`/v1` solo lee cuerpos `application/json`, porque una página web puede enviar cualquier otro tipo de otro origen sin comprobación previa CORS (TH-3), y responde 422 a un campo que no conoce. Desde T-013 no comprueba el `Host`: la credencial `Bearer` ya aparta a una página que reenlace su DNS, que no conoce la clave, y la regla de bucle local del cierre de M1 impedía servir `/v1` tras un proxy con nombre propio. Límites de tasa en memoria (AD-6): 50 peticiones por segundo por credencial, con ráfagas de 100, y un fallo de autenticación por segundo por dirección de cliente (por /64 en IPv6), con ráfagas de 20 (TH-6); por encima, 429 `RATE_LIMITED` con `Retry-After`. El cubo de fallos solo cambia el 401 por un 429: nunca rechaza una credencial válida, porque tras un proxy todos los clientes comparten dirección.
 
 Versionado en la URL. Añadir campos opcionales no rompe; quitar o renombrar exige `/v2`.
 

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/DrewGGM/mnemo"
@@ -165,15 +167,21 @@ func runServe(ctx context.Context, getenv func(string) string, logger *slog.Logg
 		return err
 	}
 	defer pool.Close()
+	if err := ensureEmbedModel(ctx, pool, cfg); err != nil {
+		return err
+	}
 	embedder, err := newEmbedder(cfg, logger)
 	if err != nil {
 		return err
 	}
-	chat, err := newChat(cfg)
+	chat, err := newChat(cfg, logger)
 	if err != nil {
 		return err
 	}
-	mem, err := mnemo.Open(ctx, pool, mnemo.Config{Chat: chat, Embedder: embedder, Logger: logger})
+	metrics := httpapi.NewMetrics()
+	mem, err := mnemo.Open(ctx, pool, mnemo.Config{
+		Chat: chat, Embedder: embedder, Logger: logger, Observer: metrics, DailyExtractionTokens: cfg.DailyExtractionTokens,
+	})
 	if err != nil {
 		return err
 	}
@@ -192,7 +200,21 @@ func runServe(ctx context.Context, getenv func(string) string, logger *slog.Logg
 		stopWorker()
 		<-workerDone
 	}()
-	return serve(ctx, cfg, httpapi.Deps{Ready: readiness(func(ctx context.Context) error { return store.Ready(ctx, pool) }, logger), Memory: mem, Logger: logger}, logger)
+	ready := readiness(func(ctx context.Context) error { return store.Ready(ctx, pool) }, logger)
+	return serve(ctx, cfg, httpapi.Deps{Ready: ready, Memory: mem, Logger: logger, Metrics: metrics}, logger)
+}
+
+// ensureEmbedModel stops the process if the stored vectors come from another
+// embedding model than the configured one, whose vectors would not compare
+// with them (ADR-0006, decision 4). The fake embedder is the model "fake".
+func ensureEmbedModel(ctx context.Context, pool *pgxpool.Pool, cfg config.Config) error {
+	model := cfg.EmbedModel
+	if cfg.EmbedBaseURL == "" {
+		model = "fake"
+	}
+	ctx, cancel := context.WithTimeout(ctx, adminTimeout)
+	defer cancel()
+	return store.EnsureEmbedModel(ctx, pool, model)
 }
 
 // readiness checks the database for /readyz, which takes no credential, so
@@ -230,6 +252,9 @@ func runMCP(ctx context.Context, getenv func(string) string, logger *slog.Logger
 		return err
 	}
 	defer pool.Close()
+	if err := ensureEmbedModel(ctx, pool, cfg); err != nil {
+		return err
+	}
 	embedder, err := newEmbedder(cfg, logger)
 	if err != nil {
 		return err
@@ -258,13 +283,14 @@ func newEmbedder(cfg config.Config, logger *slog.Logger) (mnemo.Embedder, error)
 	if _, err := provider.NewEmbedder(cfg.EmbedBaseURL, cfg.EmbedAPIKey, cfg.EmbedModel, cfg.EmbedDim); err != nil {
 		return nil, fmt.Errorf("MNEMO_EMBED_*: %w", err)
 	}
+	warnPlainHTTP(logger, "MNEMO_EMBED_BASE_URL", cfg.EmbedBaseURL, cfg.EmbedAPIKey)
 	return mnemo.OpenAICompatibleEmbedder(cfg.EmbedBaseURL, cfg.EmbedAPIKey, cfg.EmbedModel, cfg.EmbedDim), nil
 }
 
 // newChat returns the OpenAI-compatible chat model that MNEMO_LLM_* name,
 // which extracts facts, or nil, which keeps episodes only, when
 // MNEMO_LLM_BASE_URL is not set.
-func newChat(cfg config.Config) (mnemo.ChatModel, error) {
+func newChat(cfg config.Config, logger *slog.Logger) (mnemo.ChatModel, error) {
 	if cfg.ChatBaseURL == "" {
 		return nil, nil
 	}
@@ -272,6 +298,7 @@ func newChat(cfg config.Config) (mnemo.ChatModel, error) {
 	if _, err := provider.NewChat(cfg.ChatBaseURL, cfg.ChatAPIKey, cfg.ChatModel); err != nil {
 		return nil, fmt.Errorf("MNEMO_LLM_*: %w", err)
 	}
+	warnPlainHTTP(logger, "MNEMO_LLM_BASE_URL", cfg.ChatBaseURL, cfg.ChatAPIKey)
 	return mnemo.OpenAICompatibleChat(cfg.ChatBaseURL, cfg.ChatAPIKey, cfg.ChatModel), nil
 }
 
@@ -310,6 +337,22 @@ func serve(ctx context.Context, cfg config.Config, deps httpapi.Deps, logger *sl
 	}
 	logger.Info("stopped")
 	return nil
+}
+
+// warnPlainHTTP warns that the API key of a provider travels unencrypted:
+// plain http is allowed for a model served on the same machine or in the
+// same Compose network, but beyond loopback anyone on the path reads the key
+// (TH-10).
+func warnPlainHTTP(logger *slog.Logger, variable, baseURL, apiKey string) {
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Scheme != "http" || apiKey == "" {
+		return
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); host == "localhost" || ip != nil && ip.IsLoopback() {
+		return
+	}
+	logger.Warn("provider base URL uses plain http; the API key is sent unencrypted", "variable", variable, "host", host)
 }
 
 func isLoopback(addr net.Addr) bool {

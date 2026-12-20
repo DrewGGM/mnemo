@@ -70,16 +70,26 @@ type Config struct {
 	// be 1024.
 	Embedder Embedder
 	// Logger records what a caller does not see: the failed attempts of
-	// jobs and the writes stored without embeddings. Nil discards it.
+	// jobs, the writes stored without embeddings, the model calls whose
+	// usage could not be stored and the daily cleanup. Nil discards it.
 	Logger *slog.Logger
+	// Observer, if not nil, receives the model calls, the stages of recall
+	// and the jobs' attempts, for metrics.
+	Observer Observer
+	// DailyExtractionTokens caps the tokens that the extraction of one
+	// tenant consumes in a UTC day (TH-12). Past it, writes are stored and
+	// their extraction waits for the next day. Zero or less is no cap.
+	DailyExtractionTokens int64
 }
 
 // Memory stores and recalls the memory of every tenant in one database.
 type Memory struct {
-	pool     *pgxpool.Pool
-	chat     ChatModel
-	embedder Embedder
-	logger   *slog.Logger
+	pool                  *pgxpool.Pool
+	chat                  ChatModel
+	embedder              Embedder
+	logger                *slog.Logger
+	observer              Observer
+	dailyExtractionTokens int64
 	// queued wakes the worker of this process when a write queues a job,
 	// and finished the writes waiting for a job when one changes state.
 	queued, finished signal
@@ -101,7 +111,10 @@ func Open(_ context.Context, pool *pgxpool.Pool, cfg Config) (*Memory, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Memory{pool: pool, chat: cfg.Chat, embedder: cfg.Embedder, logger: logger}, nil
+	return &Memory{
+		pool: pool, chat: cfg.Chat, embedder: cfg.Embedder, logger: logger,
+		observer: cfg.Observer, dailyExtractionTokens: cfg.DailyExtractionTokens,
+	}, nil
 }
 
 // Scope is the memory of one subject of one tenant.
@@ -156,7 +169,8 @@ func trustOf(role string) string {
 }
 
 // Recall returns the subject's active facts and its episodes, each ordered
-// by cosine similarity to query, most similar first, up to the token budget.
+// by cosine similarity to query, most similar first, up to the token budget,
+// with the tokens it consumed and how long each stage took.
 func (s *Scope) Recall(ctx context.Context, query string, opts ...RecallOption) (RecallResult, error) {
 	o := recallOptions{maxTokens: defaultMaxTokens}
 	for _, opt := range opts {
@@ -165,28 +179,56 @@ func (s *Scope) Recall(ctx context.Context, query string, opts ...RecallOption) 
 	if err := s.validateRecall(query, o); err != nil {
 		return RecallResult{}, err
 	}
+	c := call{scope: s.scope, op: "recall"}
 	start := time.Now()
-	vecs, err := s.m.embed(ctx, []string{query})
+	vecs, u, d, err := s.m.embedNow(ctx, []string{query})
 	if err != nil {
+		s.m.charge(ctx, c, u, d, err)
 		return RecallResult{}, err
 	}
 	embedded := time.Now()
-	var facts []store.FoundFact
-	var eps []store.FoundEpisode
-	if o.searches(SourceFactsVector) {
-		if facts, err = store.SearchFactsByVector(ctx, s.m.pool, s.scope, vecs[0], recallCandidates); err != nil {
-			return RecallResult{}, err
-		}
-	}
-	if o.searches(SourceEpisodesVector) {
-		if eps, err = store.SearchEpisodesByVector(ctx, s.m.pool, s.scope, vecs[0], recallCandidates); err != nil {
-			return RecallResult{}, err
-		}
+	facts, eps, err := s.candidates(ctx, vecs[0], o)
+	if err != nil {
+		return RecallResult{}, err
 	}
 	searched := time.Now()
 	res := withinBudget(facts, eps, o.maxTokens)
-	res.Timings = Timings{Embed: embedded.Sub(start), Candidates: searched.Sub(embedded), Total: time.Since(start)}
+	end := time.Now()
+	res.Usage = RecallUsage{EmbeddingTokens: u.InputTokens}
+	res.Timings = Timings{Embed: embedded.Sub(start), Candidates: searched.Sub(embedded), Assemble: end.Sub(searched), Total: end.Sub(start)}
+	// Recorded after the stages are timed, so the record is in none of them.
+	s.m.charge(ctx, c, u, d, nil)
+	s.m.observeRecall(res.Timings)
 	return res, nil
+}
+
+// candidates searches the sources of o for the facts and episodes closest to
+// vec.
+func (s *Scope) candidates(ctx context.Context, vec []float32, o recallOptions) ([]store.FoundFact, []store.FoundEpisode, error) {
+	var facts []store.FoundFact
+	var eps []store.FoundEpisode
+	var err error
+	if o.searches(SourceFactsVector) {
+		if facts, err = store.SearchFactsByVector(ctx, s.m.pool, s.scope, vec, recallCandidates); err != nil {
+			return nil, nil, err
+		}
+	}
+	if o.searches(SourceEpisodesVector) {
+		if eps, err = store.SearchEpisodesByVector(ctx, s.m.pool, s.scope, vec, recallCandidates); err != nil {
+			return nil, nil, err
+		}
+	}
+	return facts, eps, nil
+}
+
+func (m *Memory) observeRecall(t Timings) {
+	if m.observer == nil {
+		return
+	}
+	m.observer.Stage("recall", "embed", t.Embed)
+	m.observer.Stage("recall", "candidates", t.Candidates)
+	m.observer.Stage("recall", "assemble", t.Assemble)
+	m.observer.Stage("recall", "total", t.Total)
 }
 
 func (s *Scope) validateRecall(query string, o recallOptions) error {
@@ -242,24 +284,6 @@ func toFact(f store.FoundFact) Fact {
 		ID: f.ID, Statement: f.Statement, Predicate: f.Predicate, ValidFrom: f.ValidFrom, ValidTo: f.ValidTo,
 		Status: f.Status, Trust: f.Trust, Score: f.Score, Sources: sources,
 	}
-}
-
-func (m *Memory) embed(ctx context.Context, texts []string) ([][]float32, error) {
-	vecs, _, err := m.embedder.Embed(ctx, texts)
-	if err != nil {
-		return nil, fmt.Errorf("embed: %w", err)
-	}
-	if len(vecs) != len(texts) {
-		return nil, fmt.Errorf("embed: got %d vectors for %d texts", len(vecs), len(texts))
-	}
-	// pgvector gives NaN as the cosine distance of a zero vector, and a NaN
-	// score cannot be written as JSON.
-	for i, v := range vecs {
-		if len(v) != embedDim || !slices.ContainsFunc(v, func(x float32) bool { return x != 0 }) {
-			return nil, fmt.Errorf("embed: vector %d has %d dimensions or is all zeros, want %d nonzero", i, len(v), embedDim)
-		}
-	}
-	return vecs, nil
 }
 
 // estimateTokens counts characters / 4, rounded up (AD-4).

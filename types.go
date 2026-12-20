@@ -29,6 +29,10 @@ type RememberResult struct {
 	// over: the job of JobID is done, or this call stored episodes and there
 	// is no ChatModel to extract them with.
 	ExtractionDone bool
+	// ExtractionPostponed reports that the tenant spent its daily extraction
+	// tokens: the job of JobID waits for the next UTC day, and Remember does
+	// not wait for it.
+	ExtractionPostponed bool
 }
 
 // Episode is a stored message returned by Recall.
@@ -73,17 +77,26 @@ type FactSource struct {
 }
 
 // RecallResult holds the facts and the episodes of the subject closest to
-// the query, most similar first, and how long each stage took.
+// the query, most similar first, what Recall consumed and how long each
+// stage took.
 type RecallResult struct {
 	Facts    []Fact
 	Episodes []Episode
+	Usage    RecallUsage
 	Timings  Timings
 }
 
-// Timings is the duration of each stage of Recall.
+// RecallUsage is the tokens that the model calls of Recall consumed.
+type RecallUsage struct {
+	EmbeddingTokens int
+}
+
+// Timings is the duration of each stage of Recall: embedding the query,
+// searching the candidates and assembling the result within the budget.
 type Timings struct {
 	Embed      time.Duration
 	Candidates time.Duration
+	Assemble   time.Duration
 	Total      time.Duration
 }
 

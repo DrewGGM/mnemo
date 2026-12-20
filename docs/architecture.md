@@ -329,8 +329,10 @@ jobs(id uuid pk, tenant_id, subject_id text not null,
      error text null, result jsonb null, created_at, finished_at timestamptz null,
      unique (tenant_id, subject_id, kind, dedupe_key))   -- session_id solo es único por sujeto (ADR-0007)
 
-usage_events(id bigserial pk, tenant_id, subject_id text null, operation text, provider text,
+usage_events(id bigint identity pk, tenant_id, subject_id text null, operation text, provider text,
              model text, input_tokens int, output_tokens int, duration_ms int, job_id uuid null, created_at)
+             -- una fila por llamada a un modelo, en su propia transacción (T-016); operation es
+             -- remember, recall, extract o embed
 
 idempotency_keys(tenant_id, key text, subject_id text not null, request_hash bytea,
                  episode_ids uuid[], created_at, primary key (tenant_id, subject_id, key))
@@ -353,7 +355,7 @@ audit_log(id bigserial pk, tenant_id, api_key_id uuid, action text, subject_ref 
 
 Seguridad a nivel de fila: `alter table … enable row level security; force row level security;` y la política `using (tenant_id = current_setting('app.tenant_id')::uuid)` en todas las tablas con `tenant_id`. La aplicación se conecta con un rol sin `BYPASSRLS` ni propiedad de las tablas, y ejecuta `set local app.tenant_id` al abrir cada transacción. Las migraciones usan otro rol (`mnemo_admin`, con `BYPASSRLS`), cuya URL (`MNEMO_ADMIN_DATABASE_URL`) solo leen `mnemo migrate`, `mnemo tenant create` y `mnemo key create`; el servicio no la tiene. `mnemo_app` recibe tabla por tabla `SELECT, INSERT, UPDATE, DELETE` o menos, nunca `TRUNCATE` (no pasa por RLS) ni `TRIGGER`. Ver ADR-0003 y ADR-0007.
 
-Tres operaciones no conocen el inquilino de antemano y pasan por funciones `SECURITY DEFINER` de `mnemo_admin`, con `search_path` fijado, sin parámetros de inquilino y con `EXECUTE` solo para `mnemo_app`: `mnemo_lookup_api_key(p_key_hash)` (devuelve inquilino, credencial, ámbitos y sujeto), `mnemo_claim_job()` (retira los trabajos abandonados, turno entre inquilinos y `FOR UPDATE SKIP LOCKED`; devuelve el trabajo y su inquilino) y `mnemo_cleanup()` (limpieza por antigüedad). Todo lo que sigue va bajo `set local app.tenant_id`. Como `mnemo_admin` es dueño con `BYPASSRLS`, `mnemo_app` no recibe privilegios sobre vistas materializadas ni sobre vistas sin `security_invoker = true`. Ver ADR-0007.
+Cuatro operaciones no conocen el inquilino de antemano y pasan por funciones `SECURITY DEFINER` de `mnemo_admin`, con `search_path` fijado, sin parámetros de inquilino y con `EXECUTE` solo para `mnemo_app`: `mnemo_lookup_api_key(p_key_hash)` (devuelve inquilino, credencial, ámbitos y sujeto), `mnemo_claim_job()` (retira los trabajos abandonados, turno entre inquilinos y `FOR UPDATE SKIP LOCKED`; devuelve el trabajo y su inquilino), `mnemo_cleanup()` (limpieza por antigüedad) y `mnemo_queue_stats()` (número de trabajos en cola y espera del más antiguo listo, sobre todos los inquilinos, para `/metrics`; dos cifras y ninguna fila, T-016). Todo lo que sigue va bajo `set local app.tenant_id`. Como `mnemo_admin` es dueño con `BYPASSRLS`, `mnemo_app` no recibe privilegios sobre vistas materializadas ni sobre vistas sin `security_invoker = true`. Ver ADR-0007.
 
 ### Consistencia e idempotencia
 
@@ -367,7 +369,9 @@ Consistencia fuerte dentro de PostgreSQL; nada eventual salvo la extracción, qu
 | `DELETE /v1/subjects/{id}` | El propio sujeto | `subjects.purged_at` | permanente | Idempotente: la segunda llamada con una credencial del inquilino no ligada a sujeto devuelve el recibo con ceros; la credencial ligada al sujeto purgado ya no existe y recibe 401 (ADR-0007, decisión 10) | La marca `purged_at` hace fallar cualquier escritura tardía |
 | `POST /v1/facts/{id}/retract` | El hecho | estado | permanente | Idempotente | — |
 
-Cada elemento de acumulación tiene su reciclaje: `idempotency_keys` (24 h), `jobs` terminados (30 días, salvo los `extract` en `failed`, que retira la purga), `usage_events` (180 días), los tres con una limpieza diaria del trabajador por `mnemo_cleanup()`.
+Cada elemento de acumulación tiene su reciclaje: `idempotency_keys` (24 h), `jobs` terminados (30 días, salvo los `extract` en `failed`, que retira la purga), `usage_events` (180 días), los tres con una limpieza diaria del trabajador por `mnemo_cleanup()`, que corre al arrancar `RunWorker` y luego cada 24 h, como tarea periódica y no como fila de `jobs` (T-016).
+
+Cuota de extracción (TH-12, T-016): `Config.DailyExtractionTokens` (en el servicio, `MNEMO_EXTRACT_DAILY_TOKENS`, 1.000.000 por defecto, `0` sin tope) limita las tokens de entrada y salida que las llamadas `extract` de un inquilino suman en `usage_events` durante un día UTC del reloj de la base. Por encima, `POST /v1/episodes` guarda los episodios, encola el trabajo y responde 202 con `extraction_postponed: true` sin esperar aunque lleve `?wait=true`; el trabajador devuelve el trabajo a la cola hasta el día siguiente sin gastar intento (`jobs.Postpone`), con el motivo en su `error`. La cuota se comprueba antes de cada extracción, así que un lote puede pasarla por lo que consuma él mismo.
 
 ### Migraciones
 
@@ -471,8 +475,19 @@ type Config struct {
     Embedder  Embedder    // obligatorio
     Reranker  Reranker    // opcional
     Logger    *slog.Logger
-    Observer  Observer    // opcional: recibe tiempos por etapa y consumo
+    Observer  Observer    // opcional: recibe llamadas a modelos, etapas de recall e intentos de trabajos
+    DailyExtractionTokens int64 // tope diario de tokens de extracción por inquilino; 0, sin tope (TH-12)
 }
+
+// Observer recibe lo que mide la memoria (T-016); el servicio lo conecta a /metrics.
+type Observer interface {
+    ProviderCall(op string, u Usage, d time.Duration, err error)
+    Stage(op, stage string, d time.Duration)   // recall: embed, candidates, assemble, total
+    Job(kind, outcome string, d time.Duration) // done, error, postponed, lease_lost
+}
+
+func (m *Memory) UsageReport(ctx context.Context, p Principal, from, to time.Time, groupBy string) ([]UsageGroup, error) // GET /v1/usage
+func (m *Memory) Stats(ctx context.Context) (Stats, error) // cola y pool, para /metrics
 
 func (m *Memory) Scope(tenantID uuid, subjectID string) *Scope
 func (m *Memory) RunWorker(ctx context.Context) error   // bloquea hasta que ctx termina

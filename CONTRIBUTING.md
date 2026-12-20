@@ -34,6 +34,7 @@ Variables:
 | `MNEMO_JUDGE_BASE_URL`, `MNEMO_JUDGE_API_KEY`, `MNEMO_JUDGE_MODEL` | Juez del harness, compatible con OpenAI; `MNEMO_JUDGE_MODEL`, si está definida, tiene que ser el modelo `judge` del protocolo | T-009 |
 | `MNEMO_EMBED_DIM` | Debe ser `1024` o el proceso no arranca (ADR-0006) | T-001 |
 | `MNEMO_RERANK_URL` | Reranker opcional | T-001 |
+| `MNEMO_EXTRACT_DAILY_TOKENS` | Tokens de extracción (entrada y salida) que un inquilino puede consumir por día UTC; por defecto `1000000`, `0` sin tope. Por encima, los episodios se guardan y la extracción espera al día siguiente (TH-12). Una corrida del benchmark con un solo inquilino necesita `0` o un tope mayor que su consumo | T-016 |
 | `MNEMO_DB_PORT` | Puerto del host en el que Compose publica la base; por defecto `55432` | T-002 |
 | `MNEMO_ADMIN_DB_PASSWORD`, `MNEMO_APP_DB_PASSWORD` | Contraseñas de `mnemo_admin` y `mnemo_app` que lee `deploy/initdb/01-roles.sql` al crear la base; las fijan `docker-compose.yml` y el CI | T-002 |
 | `MNEMO_E2E_BASE_URL` | Servicio contra el que corre `test/e2e`; por defecto `http://127.0.0.1:8080` | T-004 |
@@ -50,7 +51,7 @@ El mapa completo está en [docs/architecture.md §5](docs/architecture.md#5-mód
 - **SQL solo en `internal/store`**, siempre parametrizado y dentro de una transacción con `app.tenant_id` (`store.WithScope`). Ningún otro paquete importa `pgx`, salvo el raíz para el tipo del pool (AD-2).
 - **Núcleos puros:** `internal/resolve`, `internal/retrieve` e `internal/policy` no importan `internal/store`, `internal/provider`, `net/http` ni `database/sql`; no leen el reloj (reciben `now`) ni generan identificadores.
 - **`internal/httpapi` e `internal/mcpserver`** solo traducen hacia el paquete raíz: de los paquetes del módulo importan solo el raíz e `internal/config`. La verificación de credenciales es `(*mnemo.Memory).Authenticate` (A-14, ADR-0007). `tools/archcheck` lo aplica.
-- **Operaciones sin inquilino conocido** (buscar una credencial, reclamar un trabajo, limpieza) solo por las tres funciones `SECURITY DEFINER` de ADR-0007. Añadir otra es cambiar ese ADR; `TestRLS_DefinerFunctionsApproved` falla si aparece una no aprobada.
+- **Operaciones sin inquilino conocido** (buscar una credencial, reclamar un trabajo, limpieza, saturación de la cola) solo por las cuatro funciones `SECURITY DEFINER` de ADR-0007 (la cuarta, por su enmienda de T-016). Añadir otra es cambiar ese ADR; `TestRLS_DefinerFunctionsApproved` falla si aparece una no aprobada.
 - **El paquete raíz** no importa el SDK de MCP ni `net/http` en modo servidor.
 - **Modelos solo tras los puertos** `ChatModel`, `Embedder`, `Reranker`, implementados en `internal/provider` con la biblioteca estándar. Sin SDK de proveedor ni framework de LLM (ADR-0006).
 - **Solo PostgreSQL** como almacén (ADR-0001). Ninguna cola, caché ni base adicional.

@@ -34,6 +34,9 @@ Tres funciones `SECURITY DEFINER` en el esquema `public`, propiedad de `mnemo_ad
 | `mnemo_lookup_api_key(p_key_hash bytea)` | Busca la credencial no revocada con ese hash | `tenant_id`, `key_id`, `scopes`, `subject_id`; nunca el hash | T-012, en `0003_tenancy.sql` |
 | `mnemo_claim_job()` | Pasa a `failed` los trabajos abandonados; toma el siguiente trabajo listo con turno entre inquilinos y `FOR UPDATE SKIP LOCKED`, lo pasa a `running`, fija `locked_at` y suma un intento | La fila del trabajo, incluido su `tenant_id` | T-015, en `0005_jobs.sql` |
 | `mnemo_cleanup()` | Borra `jobs` terminados de más de 30 días salvo los `extract` en `failed` (decisión 4), `idempotency_keys` de más de 24 h y `usage_events` de más de 180 días | Un recuento por tabla | T-016, en `0006_usage.sql` |
+| `mnemo_queue_stats()` | Cuenta los trabajos `queued` de todos los inquilinos y mide la espera del más antiguo listo, para las métricas de saturación de ADR-0005 | Dos cifras, ninguna fila | T-016, en `0006_usage.sql` (enmienda del 2026-12-20) |
+
+**Enmienda 2026-12-20 (T-016).** ADR-0005 pide `mnemo_jobs_queued` y `mnemo_jobs_oldest_age_seconds` sobre toda la cola, y con RLS forzada `mnemo_app` no puede contar trabajos de otros inquilinos. Se añade una cuarta función, de solo lectura (`STABLE`), sin parámetros y que devuelve dos agregados sin identificadores ni contenido; cumple las reglas comunes de abajo y figura en la lista de `TestRLS_DefinerFunctionsApproved`. Quitarla es borrar la función y las dos series: no guarda datos. Alternativas descartadas: medir la cola desde el proceso (solo vería sus propios trabajos) o devolver las cifras desde `mnemo_claim_job()` (cambiaría su forma, que es de un solo sentido). Donde abajo dice "tres funciones" se lee cuatro.
 
 Reglas comunes:
 

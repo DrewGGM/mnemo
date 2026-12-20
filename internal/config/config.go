@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 )
 
 // embedDim is fixed by the schema's vector(1024) columns (ADR-0006); a model
@@ -13,6 +14,10 @@ import (
 const embedDim = 1024
 
 const defaultListenAddr = "127.0.0.1:8080"
+
+// defaultDailyExtractionTokens caps the extraction of a tenant in a UTC day
+// when MNEMO_EXTRACT_DAILY_TOKENS is not set (TH-12).
+const defaultDailyExtractionTokens = 1_000_000
 
 // Config is the validated service configuration.
 type Config struct {
@@ -26,6 +31,9 @@ type Config struct {
 	EmbedModel   string
 	EmbedDim     int
 	RerankURL    string
+	// DailyExtractionTokens caps the extraction tokens of a tenant in a UTC
+	// day; 0 is no cap.
+	DailyExtractionTokens int64
 }
 
 // Load reads the MNEMO_* variables through getenv and returns every invalid
@@ -55,6 +63,14 @@ func Load(getenv func(string) string) (Config, error) {
 		errs = append(errs, fmt.Errorf("MNEMO_EMBED_DIM must be %d, got %q", embedDim, dim))
 	}
 	cfg.EmbedDim = embedDim
+	cfg.DailyExtractionTokens = defaultDailyExtractionTokens
+	if v := getenv("MNEMO_EXTRACT_DAILY_TOKENS"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 {
+			errs = append(errs, fmt.Errorf("MNEMO_EXTRACT_DAILY_TOKENS must be a whole number of tokens, 0 for no cap, got %q", v))
+		}
+		cfg.DailyExtractionTokens = n
+	}
 	if err := errors.Join(errs...); err != nil {
 		return Config{}, err
 	}
@@ -69,6 +85,7 @@ func (c Config) LogValue() slog.Value {
 		slog.String("chat_model", c.ChatModel),
 		slog.String("embed_model", c.EmbedModel),
 		slog.Int("embed_dim", c.EmbedDim),
+		slog.Int64("daily_extraction_tokens", c.DailyExtractionTokens),
 		slog.Bool("rerank", c.RerankURL != ""),
 	)
 }

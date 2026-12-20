@@ -9,7 +9,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/DrewGGM/mnemo/internal/provider"
 	"github.com/DrewGGM/mnemo/internal/store"
 )
 
@@ -61,12 +60,33 @@ func (s *Scope) Remember(ctx context.Context, msgs []Message, opts ...RememberOp
 		return s.waitForExtraction(ctx, o, res)
 	}
 	s.m.queued.broadcast()
-	if s.m.chat == nil {
-		// Nothing is left to extract.
+	return s.extraction(ctx, o, res)
+}
+
+// extraction reports on the extraction of the episodes that a call stored:
+// there is none without a ChatModel, it waits for the next day when the
+// tenant spent its daily extraction tokens, or Remember waits for it.
+func (s *Scope) extraction(ctx context.Context, o rememberOptions, res RememberResult) (RememberResult, error) {
+	switch {
+	case s.m.chat == nil:
 		res.ExtractionDone = o.extractWait > 0
+		return res, nil
+	case s.overQuota(ctx):
+		res.ExtractionPostponed = true
 		return res, nil
 	}
 	return s.waitForExtraction(ctx, o, res)
+}
+
+// overQuota reports whether the tenant spent its daily extraction tokens. A
+// failure to read them is logged and taken as not over: the worker checks
+// again before it extracts.
+func (s *Scope) overQuota(ctx context.Context) bool {
+	_, over, err := s.m.overQuota(ctx, s.scope.TenantID)
+	if err != nil {
+		s.m.logger.Warn("read the daily extraction tokens of the tenant", "error", err)
+	}
+	return over
 }
 
 // embedEpisodes embeds the content of eps into them. The episodes before
@@ -80,7 +100,7 @@ func (s *Scope) embedEpisodes(ctx context.Context, eps []store.NewEpisode) {
 	for i, e := range eps {
 		texts[i] = e.Content
 	}
-	vecs, err := s.m.embed(ctx, texts)
+	vecs, err := s.m.embed(ctx, call{scope: s.scope, op: "remember"}, texts)
 	if err != nil {
 		s.m.logger.Warn("embedding failed: storing the episodes without embeddings and queueing their embedding", "error", err)
 		return
@@ -196,14 +216,4 @@ func validateMessage(msg Message) error {
 		return fmt.Errorf("seq exceeds %d", math.MaxInt32) // episodes.seq is int4
 	}
 	return nil
-}
-
-// extractChat lets the extractor call a ChatModel with the request types of
-// internal/provider: internal/extract cannot import this package, which
-// imports it.
-type extractChat struct{ chat ChatModel }
-
-func (c extractChat) Complete(ctx context.Context, req provider.ChatRequest) (provider.ChatResponse, error) {
-	resp, err := c.chat.Complete(ctx, ChatRequest(req))
-	return provider.ChatResponse{Text: resp.Text, Usage: provider.Usage(resp.Usage)}, err
 }

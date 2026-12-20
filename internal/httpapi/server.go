@@ -21,8 +21,12 @@ type Deps struct {
 	Ready func(ctx context.Context) error
 	// Memory serves the /v1 routes.
 	Memory *mnemo.Memory
-	// Logger records the errors that a response hides. Nil discards them.
+	// Logger records the errors that a response hides and the refused
+	// credentials. Nil discards them.
 	Logger *slog.Logger
+	// Metrics counts the requests for GET /metrics; it is also the
+	// Observer of Memory. Nil is a Metrics of this server alone.
+	Metrics *Metrics
 
 	// keys and failures are the rate limiters that NewServer creates, and
 	// now their clock, time.Now unless a test stops it.
@@ -43,15 +47,19 @@ func NewServer(deps Deps) http.Handler {
 	if deps.extractionWait == 0 {
 		deps.extractionWait = extractionWait
 	}
+	if deps.Metrics == nil {
+		deps.Metrics = NewMetrics()
+	}
 	deps.keys = newLimiter(keyRate, keyBurst)
 	deps.failures = newLimiter(failRate, failBurst)
 	mux := http.NewServeMux()
 	for _, rt := range deps.routes() {
+		name := rt.method + " " + rt.pattern
 		h := rt.handler
 		if rt.scope != "" {
 			h = deps.authenticate(rt.scope, h)
 		}
-		mux.HandleFunc(rt.method+" "+rt.pattern, h)
+		mux.HandleFunc(name, deps.Metrics.instrument(name, h))
 	}
 	return mux
 }
@@ -68,10 +76,12 @@ func (d Deps) routes() []route {
 	return []route{
 		{http.MethodGet, "/healthz", "", healthz},
 		{http.MethodGet, "/readyz", "", readyz(d.Ready)},
+		{http.MethodGet, "/metrics", "", d.serveMetrics},
 		{http.MethodPost, "/v1/episodes", "write", d.postEpisodes},
 		{http.MethodPost, "/v1/recall", "read", d.postRecall},
 		{http.MethodGet, "/v1/facts/{id}", "read", d.getFact},
 		{http.MethodGet, "/v1/jobs/{id}", "read", d.getJob},
+		{http.MethodGet, "/v1/usage", "read", d.getUsage},
 	}
 }
 

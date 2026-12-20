@@ -51,7 +51,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - [x] T-013 Contrato OpenAPI, sobre de error, validación y límites
 - [x] T-014 Idempotencia de escritura
 - [x] T-015 Cola de trabajos y extracción asíncrona
-- [ ] T-016 Registro de consumo, tiempos por etapa y `/metrics`
+- [x] T-016 Registro de consumo, tiempos por etapa y `/metrics`
 
 ### M3 — Historias
 
@@ -393,19 +393,19 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-23 · **Decisión:** AD-3, ADR-0006 (decisión 4), ADR-0007
 - **Depende de:** T-015
 - **Leer antes:** docs/quality-baseline.md#6-observabilidad
-- **Tocar solo:** internal/store/migrations/0006_usage.sql, internal/store/usage.go, internal/httpapi/metrics.go, internal/httpapi/usage.go, internal/httpapi/metrics_test.go, mnemo.go, test/e2e/logs_test.go, internal/jobs/cleanup.go, internal/jobs/cleanup_test.go, internal/store/isolation_test.go, internal/store/settings.go, internal/store/settings_test.go, cmd/mnemo/main.go
+- **Tocar solo:** internal/store/migrations/0006_usage.sql, internal/store/usage.go, internal/httpapi/metrics.go, internal/httpapi/usage.go, internal/httpapi/metrics_test.go, mnemo.go, test/e2e/logs_test.go, internal/jobs/cleanup.go, internal/jobs/cleanup_test.go, internal/store/isolation_test.go, internal/store/settings.go, internal/store/settings_test.go, cmd/mnemo/main.go (y los de open-questions §3, fila T-016 de "Tocar solo")
 - **No tocar:** internal/provider/**
 - **Interfaces:**
-  - *Produce:* interfaz `mnemo.Observer { ProviderCall(op string, u mnemo.Usage, d time.Duration); Stage(op, stage string, d time.Duration) }`; `store.RecordUsage(tx, store.UsageEvent)`; `GET /v1/usage?from=&to=&group_by=operation|model`; `GET /metrics` en formato de texto de Prometheus; limpieza diaria (`internal/jobs/cleanup.go`, tarea periódica del trabajador, no una fila de `jobs`) que llama a `store.Cleanup` y a la función `mnemo_cleanup()` (`SECURITY DEFINER`, ADR-0007, decisión 2), que borra `jobs` terminados de más de 30 días salvo los `extract` en `failed`, `idempotency_keys` de más de 24 h y `usage_events` de más de 180 días; tabla `instance_settings`, `store.EnsureSetting(ctx, pool, key, value string) error` y `store.EnsureEmbedModel(ctx, pool, model string) error`, que la llama con la clave `embed_model` (ADR-0007, decisión 11).
+  - *Produce:* interfaz `mnemo.Observer { ProviderCall(op string, u mnemo.Usage, d time.Duration, err error); Stage(op, stage string, d time.Duration); Job(kind, outcome string, d time.Duration) }`; `store.RecordUsage(ctx, pool, store.UsageEvent)` (open-questions §3, fila T-016 de interfaces); `GET /v1/usage?from=&to=&group_by=operation|model`; `GET /metrics` en formato de texto de Prometheus; limpieza diaria (`internal/jobs/cleanup.go`, tarea periódica del trabajador, no una fila de `jobs`) que llama a `store.Cleanup` y a la función `mnemo_cleanup()` (`SECURITY DEFINER`, ADR-0007, decisión 2), que borra `jobs` terminados de más de 30 días salvo los `extract` en `failed`, `idempotency_keys` de más de 24 h y `usage_events` de más de 180 días; tabla `instance_settings`, `store.EnsureSetting(ctx, pool, key, value string) error` y `store.EnsureEmbedModel(ctx, pool, model string) error`, que la llama con la clave `embed_model` (ADR-0007, decisión 11).
 - **Hecho cuando:**
-  - [ ] `TestUsage_EveryProviderCallRecorded`: tras un `Remember` con extracción y un `Recall`, hay una fila en `usage_events` por cada llamada hecha a los modelos falsos, con operación, modelo y tokens.
-  - [ ] La respuesta de `recall` incluye `usage` y `timings_ms` por etapa.
-  - [ ] `/metrics` expone las series de docs/quality-baseline.md §6 y se puede leer sin credencial.
-  - [ ] `TestLogs_NoContentLeak`: tras escribir y leer un texto centinela, el centinela no aparece en la salida de registro ni en `/metrics`.
-  - [ ] Se registran como eventos, con contador, los fallos de autenticación y las denegaciones por ámbito o sujeto.
-  - [ ] `TestCleanup_DeletesOnlyExpired`, en la base de `storetest.IsolatedDB` (ADR-0007, decisión 2): con filas fechadas a ambos lados de cada umbral y de dos inquilinos, la limpieza borra solo las caducadas y conserva los `extract` en `failed` aunque sean antiguos; `mnemo_cleanup()` está en la lista de `TestRLS_DefinerFunctionsApproved`. Las pruebas de esta tarea que ejecutan el trabajador también usan esa base.
-  - [ ] `TestSettings_EmbedModelMismatchFails`: `store.EnsureSetting`, con una clave propia de la ejecución (sufijo aleatorio) que la prueba borra al terminar con el rol de migraciones, registra el valor la primera vez, acepta el mismo valor después y devuelve un error que nombra ambos valores si es otro. Usa `INSERT … ON CONFLICT (key) DO NOTHING` seguido de `SELECT`, así que dos arranques simultáneos no fallan. La prueba nunca toca la clave `embed_model` de la base de desarrollo (ADR-0007, decisión 11).
-  - [ ] `mnemo serve` y `mnemo mcp` llaman a `store.EnsureEmbedModel` al arrancar y terminan con código distinto de cero si falla (ADR-0006, decisión 4).
+  - [x] `TestUsage_EveryProviderCallRecorded`: tras un `Remember` con extracción y un `Recall`, hay una fila en `usage_events` por cada llamada hecha a los modelos falsos, con operación, modelo y tokens.
+  - [x] La respuesta de `recall` incluye `usage` y `timings_ms` por etapa.
+  - [x] `/metrics` expone las series de docs/quality-baseline.md §6, salvo `mnemo_recall_degraded_total`, que llega con la primera fuente que degrada (T-021, T-023), y se puede leer sin credencial.
+  - [x] `TestLogs_NoContentLeak`: tras escribir y leer un texto centinela, el centinela no aparece en la salida de registro ni en `/metrics`.
+  - [x] Se registran como eventos, con contador, los fallos de autenticación y las denegaciones por ámbito o sujeto.
+  - [x] `TestCleanup_DeletesOnlyExpired`, en la base de `storetest.IsolatedDB` (ADR-0007, decisión 2): con filas fechadas a ambos lados de cada umbral y de dos inquilinos, la limpieza borra solo las caducadas y conserva los `extract` en `failed` aunque sean antiguos; `mnemo_cleanup()` está en la lista de `TestRLS_DefinerFunctionsApproved`. Las pruebas de esta tarea que ejecutan el trabajador también usan esa base.
+  - [x] `TestSettings_EmbedModelMismatchFails`: `store.EnsureSetting`, con una clave propia de la ejecución (sufijo aleatorio) que la prueba borra al terminar con el rol de migraciones, registra el valor la primera vez, acepta el mismo valor después y devuelve un error que nombra ambos valores si es otro. Usa `INSERT … ON CONFLICT (key) DO NOTHING` seguido de `SELECT`, así que dos arranques simultáneos no fallan. La prueba nunca toca la clave `embed_model` de la base de desarrollo (ADR-0007, decisión 11).
+  - [x] `mnemo serve` y `mnemo mcp` llaman a `store.EnsureEmbedModel` al arrancar y terminan con código distinto de cero si falla (ADR-0006, decisión 4).
 - **Verificar:** `docker compose up -d --wait --build && go test -tags=integration ./... -run 'TestUsage_|TestFR23_|TestMetrics_|TestCleanup_|TestSettings_|TestRLS_' && go test -tags=e2e ./test/e2e -run TestLogs_NoContentLeak`
 - **Fuera de alcance:** trazas distribuidas, tableros.
 - **Riesgo → mitigación:** un histograma propio con errores de cálculo → cubos fijos y una prueba que compara con valores calculados a mano.

@@ -39,17 +39,27 @@ type Job struct {
 // running, which see ctx end too, and returns nil. A failed attempt is
 // retried with a growing wait, up to five attempts. Without a ChatModel,
 // extract jobs go back to the queue without spending an attempt, for the
-// worker of a process that has one.
+// worker of a process that has one; so do, until the next UTC day, those of
+// a tenant over its daily extraction tokens. Once a day, starting now, it
+// also deletes what outlived its retention, over every tenant: ended jobs
+// after 30 days, except failed extract jobs, idempotency keys after 24 hours
+// and usage events after 180 days.
 func (m *Memory) RunWorker(ctx context.Context) error {
-	handlers := map[string]jobs.Handler{"embed": jobs.EmbedEpisodes(m.pool, m.embed)}
+	handlers := map[string]jobs.Handler{"embed": m.embedJob}
 	if m.chat != nil {
-		handlers["extract"] = jobs.Extract(m.pool, extractChat{chat: m.chat}, m.embed)
+		handlers["extract"] = m.extractJob
 	}
 	w := jobs.Worker{
 		Pool: m.pool, Handlers: handlers, Logger: m.logger, Concurrency: jobs.DefaultConcurrency,
 		Idle: m.idle, Changed: m.finished.broadcast,
 	}
+	if m.observer != nil {
+		w.Ran = m.observer.Job
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { jobs.Cleanup(ctx, m.pool, m.logger) })
 	w.Run(ctx)
+	wg.Wait()
 	return nil
 }
 

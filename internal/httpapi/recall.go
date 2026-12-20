@@ -19,7 +19,12 @@ type recallRequest struct {
 type recallResponse struct {
 	Facts     []scoredFactJSON `json:"facts"`
 	Episodes  []episodeJSON    `json:"episodes"`
+	Usage     usageJSON        `json:"usage"`
 	TimingsMS timingsJSON      `json:"timings_ms"`
+}
+
+type usageJSON struct {
+	EmbeddingTokens int `json:"embedding_tokens"`
 }
 
 type factJSON struct {
@@ -63,6 +68,7 @@ type episodeJSON struct {
 type timingsJSON struct {
 	Embed      int64 `json:"embed"`
 	Candidates int64 `json:"candidates"`
+	Assemble   int64 `json:"assemble"`
 	Total      int64 `json:"total"`
 }
 
@@ -75,7 +81,7 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	scope := scopeFor(w, r, d.Memory, req.Subject)
+	scope := d.scopeFor(w, r, req.Subject)
 	if scope == nil {
 		return
 	}
@@ -98,9 +104,11 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 	d.respond(w, r, http.StatusOK, recallResponse{
 		Facts:    factsJSON(res.Facts),
 		Episodes: episodesJSON(res.Episodes),
+		Usage:    usageJSON{EmbeddingTokens: res.Usage.EmbeddingTokens},
 		TimingsMS: timingsJSON{
 			Embed:      res.Timings.Embed.Milliseconds(),
 			Candidates: res.Timings.Candidates.Milliseconds(),
+			Assemble:   res.Timings.Assemble.Milliseconds(),
 			Total:      res.Timings.Total.Milliseconds(),
 		},
 	})

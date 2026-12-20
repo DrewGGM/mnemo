@@ -61,7 +61,26 @@ type Worker struct {
 	Idle func(ctx context.Context, d time.Duration)
 	// Changed, if not nil, is called after each change of a job's state.
 	Changed func()
+	// Ran, if not nil, receives how each attempt ended, once its state is
+	// recorded: done, error, postponed or lease_lost, and how long it took
+	// from its claim.
+	Ran func(kind, outcome string, d time.Duration)
 }
+
+// Postpone returns the error with which a Handler puts its job back in the
+// queue for wait, without spending the attempt, recording reason as the
+// job's error: the job cannot run yet, as when its tenant is over its daily
+// quota.
+func Postpone(wait time.Duration, reason string) error {
+	return &postponed{wait: wait, reason: reason}
+}
+
+type postponed struct {
+	wait   time.Duration
+	reason string
+}
+
+func (p *postponed) Error() string { return "postponed: " + p.reason }
 
 // Run claims and runs jobs until ctx ends, and then waits for the jobs it
 // is running, whose handlers see ctx end too.
@@ -104,26 +123,47 @@ func (w *Worker) run(ctx context.Context, job store.Job) {
 	handle, ok := w.Handlers[job.Kind]
 	if !ok {
 		log.Warn("no handler for the job's kind; it is released for a worker that has one")
-		w.record(ctx, log, func(ctx context.Context) error {
-			return store.ReleaseJob(ctx, w.Pool, job, unhandledWait, "no handler runs "+job.Kind+" jobs")
-		})
+		w.release(ctx, log, job, &postponed{wait: unhandledWait, reason: "no handler runs " + job.Kind + " jobs"})
 		return
 	}
+	start := time.Now()
 	err := w.attempt(ctx, job, handle)
+	var p *postponed
 	switch {
 	case err == nil:
+		w.ran(job, "done", start)
 		w.changed()
 		return
 	case errors.Is(err, store.ErrLeaseLost):
+		w.ran(job, "lease_lost", start)
 		log.Warn("job claimed again before it finished; its outcome is discarded")
 		return
 	case ctx.Err() != nil:
+		return
+	case errors.As(err, &p):
+		log.Info("job postponed", "reason", p.reason, "wait", p.wait)
+		w.release(ctx, log, job, p)
+		w.ran(job, "postponed", start)
 		return
 	}
 	log.Warn("job attempt failed", "error", err)
 	w.record(ctx, log, func(ctx context.Context) error {
 		return store.RetryJob(ctx, w.Pool, job, backoff(job.Attempt), publicError(err))
 	})
+	w.ran(job, "error", start)
+}
+
+// release puts the job back in the queue as p says.
+func (w *Worker) release(ctx context.Context, log *slog.Logger, job store.Job, p *postponed) {
+	w.record(ctx, log, func(ctx context.Context) error {
+		return store.ReleaseJob(ctx, w.Pool, job, p.wait, p.reason)
+	})
+}
+
+func (w *Worker) ran(job store.Job, outcome string, start time.Time) {
+	if w.Ran != nil {
+		w.Ran(job.Kind, outcome, time.Since(start))
+	}
 }
 
 // record changes the job's state with change, in a context of its own: the

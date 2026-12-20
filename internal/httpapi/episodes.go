@@ -30,6 +30,9 @@ type messageJSON struct {
 type episodesResponse struct {
 	EpisodeIDs []string `json:"episode_ids"`
 	JobID      string   `json:"job_id,omitempty"`
+	// ExtractionPostponed is true when the tenant spent its daily
+	// extraction tokens (AB-7).
+	ExtractionPostponed bool `json:"extraction_postponed,omitempty"`
 }
 
 func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +44,7 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, err)
 		return
 	}
-	scope := scopeFor(w, r, d.Memory, req.Subject)
+	scope := d.scopeFor(w, r, req.Subject)
 	if scope == nil {
 		return
 	}
@@ -57,7 +60,7 @@ func (d Deps) postEpisodes(w http.ResponseWriter, r *http.Request) {
 		d.fail(w, r, err)
 		return
 	}
-	body := episodesResponse{EpisodeIDs: make([]string, len(res.EpisodeIDs))}
+	body := episodesResponse{EpisodeIDs: make([]string, len(res.EpisodeIDs)), ExtractionPostponed: res.ExtractionPostponed}
 	for i, id := range res.EpisodeIDs {
 		body.EpisodeIDs[i] = formatUUID(id)
 	}

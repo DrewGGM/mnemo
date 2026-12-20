@@ -25,7 +25,9 @@ const nonSystem = `n.nspname NOT IN ('pg_catalog', 'information_schema')
 // decision 2. Changing it is changing that ADR.
 var approvedDefiners = []string{
 	"mnemo_claim_job()",
+	"mnemo_cleanup()",
 	"mnemo_lookup_api_key(p_key_hash bytea)",
+	"mnemo_queue_stats()",
 }
 
 // fixtures insert one row of tenant $1 into each table with tenant_id, in an
@@ -44,6 +46,8 @@ var fixtures = []struct{ table, sql string }{
 		VALUES ($1, 's', 'k', sha256('x'), '{}')`},
 	{"jobs", `INSERT INTO jobs (tenant_id, subject_id, kind, dedupe_key, payload)
 		VALUES ($1, 's', 'extract', 's-1:1-1', '{}')`},
+	{"usage_events", `INSERT INTO usage_events (tenant_id, subject_id, operation, provider, model, input_tokens, output_tokens, duration_ms)
+		VALUES ($1, 's', 'recall', 'fake', 'fake', 1, 0, 0)`},
 }
 
 // migratedDB is a freshly migrated database of the test's own, with a

@@ -26,3 +26,24 @@ func TestReadiness_LogsOnlyWhenTheAnswerChanges(t *testing.T) {
 		t.Errorf("over down, down, up, up, down: %d \"not ready\" and %d \"ready again\"; want 2 and 1\n%s", notReady, again, log.String())
 	}
 }
+
+func TestWarnPlainHTTP_OnlyForAKeySentBeyondLoopback(t *testing.T) {
+	for _, c := range []struct {
+		url, key string
+		warn     bool
+	}{
+		{"http://ollama:11434/v1", "k", true},
+		{"http://10.0.0.5/v1", "k", true},
+		{"http://127.0.0.1:11434/v1", "k", false},
+		{"http://[::1]:11434/v1", "k", false},
+		{"http://localhost/v1", "k", false},
+		{"http://ollama:11434/v1", "", false},
+		{"https://api.example.com/v1", "k", false},
+	} {
+		var log bytes.Buffer
+		warnPlainHTTP(slog.New(slog.NewTextHandler(&log, nil)), "MNEMO_LLM_BASE_URL", c.url, c.key)
+		if got := strings.Contains(log.String(), "unencrypted"); got != c.warn {
+			t.Errorf("%s with key %q: warned %v, want %v", c.url, c.key, got, c.warn)
+		}
+	}
+}

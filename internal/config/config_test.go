@@ -30,6 +30,7 @@ func getenv(env map[string]string) func(string) string {
 func TestLoad_ReadsEveryVariable(t *testing.T) {
 	env := validEnv()
 	env["MNEMO_LISTEN_ADDR"] = "127.0.0.1:9090"
+	env["MNEMO_EXTRACT_DAILY_TOKENS"] = "5000"
 
 	cfg, err := config.Load(getenv(env))
 	if err != nil {
@@ -47,6 +48,8 @@ func TestLoad_ReadsEveryVariable(t *testing.T) {
 		EmbedModel:   env["MNEMO_EMBED_MODEL"],
 		EmbedDim:     1024,
 		RerankURL:    env["MNEMO_RERANK_URL"],
+
+		DailyExtractionTokens: 5000,
 	}
 	if cfg != want {
 		t.Errorf("Load() = %+v, want %+v", cfg, want)
@@ -60,6 +63,28 @@ func TestLoad_ListenAddrDefaultsToLoopback(t *testing.T) {
 	}
 	if cfg.ListenAddr != "127.0.0.1:8080" {
 		t.Errorf("ListenAddr = %q, want 127.0.0.1:8080", cfg.ListenAddr)
+	}
+}
+
+func TestLoad_DailyExtractionTokensDefaultsToAMillion(t *testing.T) {
+	cfg, err := config.Load(getenv(validEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.DailyExtractionTokens != 1_000_000 {
+		t.Errorf("DailyExtractionTokens = %d, want 1000000", cfg.DailyExtractionTokens)
+	}
+}
+
+func TestLoad_DailyExtractionTokensRejectsNonNumbers(t *testing.T) {
+	for _, v := range []string{"-1", "abc", "1e6", " 10"} {
+		env := validEnv()
+		env["MNEMO_EXTRACT_DAILY_TOKENS"] = v
+
+		_, err := config.Load(getenv(env))
+		if err == nil || !strings.Contains(err.Error(), "MNEMO_EXTRACT_DAILY_TOKENS") {
+			t.Errorf("MNEMO_EXTRACT_DAILY_TOKENS=%q: Load() error = %v, want one naming it", v, err)
+		}
 	}
 }
 

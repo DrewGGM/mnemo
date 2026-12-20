@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/DrewGGM/mnemo/internal/extract"
 )
 
 // SessionEpisode is an episode as the extractor reads it.
@@ -23,18 +25,21 @@ type SessionEpisode struct {
 }
 
 // NewFact is one extracted fact to store as active, already embedded.
-// Sources are the identifiers of its episodes, of the same subject; there
-// must be at least one.
+// Subject names an entity, and so does Object when ObjectIsEntity; otherwise
+// Object is a literal value. Sources are the identifiers of its episodes, of
+// the same subject; there must be at least one.
 type NewFact struct {
-	Predicate   string
-	ObjectValue string
-	Statement   string
-	ValidFrom   *time.Time
-	ValidTo     *time.Time
-	Trust       string
-	Confidence  float32
-	Embedding   []float32
-	Sources     [][16]byte
+	Subject        string
+	Predicate      string
+	Object         string
+	ObjectIsEntity bool
+	Statement      string
+	ValidFrom      *time.Time
+	ValidTo        *time.Time
+	Trust          string
+	Confidence     float32
+	Embedding      []float32
+	Sources        [][16]byte
 }
 
 // FactSource is where a fact comes from. EpisodeID is nil once the episode
@@ -74,10 +79,10 @@ LIMIT $5`
 
 // Each fact starts its own chain; superseding it later keeps the chain_id.
 const insertFactSQL = `
-INSERT INTO facts (tenant_id, subject_id, chain_id, predicate, object_value, statement,
-                   valid_from, valid_to, status, trust, confidence, embedding, fts)
-VALUES ($1, $2, gen_random_uuid(), $3, $4, $5, $6, $7, 'active', $8, $9, $10::vector,
-        to_tsvector((SELECT fts_config FROM tenants WHERE id = $1), $5))
+INSERT INTO facts (tenant_id, subject_id, chain_id, subject_entity_id, predicate, object_entity_id,
+                   object_value, statement, valid_from, valid_to, status, trust, confidence, embedding, fts)
+VALUES ($1, $2, gen_random_uuid(), $3, $4, $5, $6, $7, $8, $9, 'active', $10, $11, $12::vector,
+        to_tsvector((SELECT fts_config FROM tenants WHERE id = $1), $7))
 RETURNING id`
 
 // The snapshot is copied from the episode in the same statement, so it is
@@ -137,13 +142,17 @@ func ExtractionWindow(ctx context.Context, pool *pgxpool.Pool, s Scope, sessionI
 	return before, batch, nil
 }
 
-// InsertFacts stores facts as active in tx, each in a chain of its own and
-// with a fact_sources row per source episode, and returns their identifiers
-// in the order of facts.
+// InsertFacts stores facts as active in tx, each in a chain of its own, with
+// its entities resolved (ResolveEntity) and a fact_sources row per source
+// episode, and returns their identifiers in the order of facts.
 func InsertFacts(ctx context.Context, tx pgx.Tx, s Scope, facts []NewFact) ([][16]byte, error) {
+	entities, err := resolveEntities(ctx, tx, s, facts)
+	if err != nil {
+		return nil, fmt.Errorf("insert facts: %w", err)
+	}
 	ids := make([][16]byte, len(facts))
 	for i, f := range facts {
-		id, err := insertFact(ctx, tx, s, f)
+		id, err := insertFact(ctx, tx, s, f, entities)
 		if err != nil {
 			return nil, fmt.Errorf("insert facts: fact %d: %w", i, err)
 		}
@@ -152,7 +161,7 @@ func InsertFacts(ctx context.Context, tx pgx.Tx, s Scope, facts []NewFact) ([][1
 	return ids, nil
 }
 
-func insertFact(ctx context.Context, tx pgx.Tx, s Scope, f NewFact) ([16]byte, error) {
+func insertFact(ctx context.Context, tx pgx.Tx, s Scope, f NewFact, entities map[string][16]byte) ([16]byte, error) {
 	var id [16]byte
 	sources := slices.Clone(f.Sources)
 	slices.SortFunc(sources, func(a, b [16]byte) int { return slices.Compare(a[:], b[:]) })
@@ -160,7 +169,8 @@ func insertFact(ctx context.Context, tx pgx.Tx, s Scope, f NewFact) ([16]byte, e
 	if len(sources) == 0 {
 		return id, errors.New("no source episodes")
 	}
-	err := tx.QueryRow(ctx, insertFactSQL, s.TenantID, s.SubjectID, f.Predicate, f.ObjectValue, f.Statement,
+	subject, object, value := factEntities(f, entities)
+	err := tx.QueryRow(ctx, insertFactSQL, s.TenantID, s.SubjectID, subject, f.Predicate, object, value, f.Statement,
 		f.ValidFrom, f.ValidTo, f.Trust, f.Confidence, vectorLiteral(f.Embedding)).Scan(&id)
 	if err != nil {
 		return id, err
@@ -173,6 +183,18 @@ func insertFact(ctx context.Context, tx pgx.Tx, s Scope, f NewFact) ([16]byte, e
 		return id, fmt.Errorf("%d of %d source episodes belong to the subject", n, len(sources))
 	}
 	return id, nil
+}
+
+// factEntities returns the entity columns of f from the entities that
+// resolveEntities found: its subject's and, when the object is an entity,
+// its object's, which then has no literal value.
+func factEntities(f NewFact, entities map[string][16]byte) (subject [16]byte, object *[16]byte, value *string) {
+	subject = entities[extract.NormalizeName(f.Subject)]
+	if !f.ObjectIsEntity {
+		return subject, nil, &f.Object
+	}
+	id := entities[extract.NormalizeName(f.Object)]
+	return subject, &id, nil
 }
 
 // SearchFactsByVector returns up to limit active facts of the subject

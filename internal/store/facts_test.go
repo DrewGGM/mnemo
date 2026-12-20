@@ -35,7 +35,7 @@ func unitVector(dim int) []float32 {
 
 func newFact(statement string, sources ...[16]byte) NewFact {
 	return NewFact{
-		Predicate: "lives_in", ObjectValue: "Medellin", Statement: statement,
+		Subject: "user", Predicate: "lives_in", Object: "Medellin", Statement: statement,
 		Trust: "user", Confidence: 0.9, Embedding: unitVector(0), Sources: sources,
 	}
 }

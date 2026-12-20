@@ -36,8 +36,9 @@ var fixtures = []struct{ table, sql string }{
 	{"subjects", "INSERT INTO subjects (tenant_id, id) VALUES ($1, 's')"},
 	{"episodes", `INSERT INTO episodes (tenant_id, subject_id, session_id, seq, role, content, occurred_at, trust)
 		VALUES ($1, 's', 's-1', 1, 'user', 'x', now(), 'user')`},
-	{"facts", `INSERT INTO facts (tenant_id, subject_id, chain_id, predicate, statement, status, trust, confidence)
-		VALUES ($1, 's', gen_random_uuid(), 'p', 'x', 'active', 'user', 0.9)`},
+	{"entities", "INSERT INTO entities (tenant_id, subject_id, name, name_norm) VALUES ($1, 's', 'X', 'x')"},
+	{"facts", `INSERT INTO facts (tenant_id, subject_id, chain_id, subject_entity_id, predicate, statement, status, trust, confidence)
+		SELECT $1, 's', gen_random_uuid(), id, 'p', 'x', 'active', 'user', 0.9 FROM entities WHERE tenant_id = $1`},
 	{"fact_sources", `INSERT INTO fact_sources (tenant_id, fact_id, session_id, seq, occurred_at, role)
 		SELECT $1, id, 's-1', 1, now(), 'user' FROM facts WHERE tenant_id = $1`},
 	{"api_keys", `INSERT INTO api_keys (tenant_id, key_hash, prefix, scopes)

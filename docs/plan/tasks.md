@@ -57,7 +57,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 
 *Orden de ejecución: T-028 antes que T-025, que depende de su tabla `audit_log` (ADR-0007, decisión 7).*
 
-- [ ] T-017 Entidades y aristas del grafo
+- [x] T-017 Entidades y aristas del grafo
 - [ ] T-018 Núcleo puro de resolución de conflictos
 - [ ] T-019 Resolución integrada: veredicto del modelo y transacción
 - [ ] T-020 Consulta con fecha de referencia y línea de tiempo
@@ -418,15 +418,15 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-5 · **Decisión:** ADR-0001, ADR-0002, ADR-0007
 - **Depende de:** T-015
 - **Leer antes:** docs/architecture.md#9-algoritmos-que-fijan-el-comportamiento · docs/prd.md#madrigueras-decididas-de-antemano
-- **Tocar solo:** internal/store/migrations/0008_entities.sql, internal/store/entities.go, internal/store/entities_test.go, internal/extract/normalize.go, internal/extract/normalize_test.go, internal/jobs/extract_handler.go
+- **Tocar solo:** internal/store/migrations/0008_entities.sql, internal/store/entities.go, internal/store/entities_test.go, internal/extract/normalize.go, internal/extract/normalize_test.go, internal/jobs/extract_handler.go, internal/store/facts.go, internal/store/facts_test.go, internal/store/isolation_test.go, docs/architecture.md, docs/open-questions.md, docs/plan/tasks.md (open-questions §3, fila T-017 de "Tocar solo")
 - **No tocar:** internal/store/migrations/0002_facts.sql
 - **Interfaces:**
-  - *Produce:* `extract.NormalizeName(s string) string`; `store.ResolveEntity(tx, name, kind string) (entityID [16]byte, created bool, err error)`; columnas `subject_entity_id` y `object_entity_id` de `facts` pobladas; `0008_entities.sql` añade sus claves foráneas hacia `entities` con `ALTER TABLE` (A-15).
+  - *Produce:* `extract.NormalizeName(s string) string`; `store.ResolveEntity(ctx, tx, s store.Scope, name string) (entityID [16]byte, created bool, err error)`, que `store.InsertFacts` llama para el sujeto de cada hecho y para su objeto cuando es entidad (sin `kind`: open-questions §3, fila T-017 de las interfaces); columnas `subject_entity_id` y `object_entity_id` de `facts` pobladas; `0008_entities.sql` añade sus claves foráneas hacia `entities` con `ALTER TABLE` (A-15).
 - **Hecho cuando:**
-  - [ ] `NormalizeName` pasa a minúsculas, quita acentos, artículos iniciales y espacios repetidos (tabla de casos con nombre, incluidos "La Universidad EAFIT" y "universidad eafit").
-  - [ ] Una mención que coincide por nombre normalizado, o con similitud de trigramas ≥ 0,6 dentro del mismo sujeto, se asocia a la entidad existente; en otro caso se crea una.
-  - [ ] Dos sujetos distintos con una entidad del mismo nombre tienen dos filas distintas.
-  - [ ] Un hecho con `ObjectIsEntity` verdadero queda con `object_entity_id`; uno con valor literal, con `object_value`.
+  - [x] `NormalizeName` pasa a minúsculas, quita acentos, artículos iniciales y espacios repetidos (tabla de casos con nombre, incluidos "La Universidad EAFIT" y "universidad eafit").
+  - [x] Una mención que coincide por nombre normalizado, o con similitud de trigramas ≥ 0,6 dentro del mismo sujeto, se asocia a la entidad existente; en otro caso se crea una.
+  - [x] Dos sujetos distintos con una entidad del mismo nombre tienen dos filas distintas.
+  - [x] Un hecho con `ObjectIsEntity` verdadero queda con `object_entity_id`; uno con valor literal, con `object_value`.
 - **Verificar:** `go test ./internal/extract -run TestNormalize && go test -tags=integration ./internal/store -run 'TestFR5_|TestEntities_'`
 - **Fuera de alcance:** correferencia con modelo, fusión manual de entidades → docs/open-questions.md Q-11.
 - **Riesgo → mitigación:** el umbral 0,6 fusiona entidades distintas ("Ana" y "Anaís") → el umbral es configuración y la taxonomía de fallos de T-035 cuenta estos casos.

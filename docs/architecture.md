@@ -268,7 +268,6 @@ erDiagram
         text subject_id FK
         text name
         text name_norm
-        text kind
     }
 ```
 
@@ -295,9 +294,8 @@ episodes(id uuid pk, tenant_id, subject_id text, session_id text, seq int,
          embedding vector(1024) null, fts tsvector,
          unique (tenant_id, subject_id, session_id, seq))
 
-entities(id uuid pk, tenant_id, subject_id text, name text, name_norm text, kind text,
-         aliases text[] default '{}', created_at,
-         unique (tenant_id, subject_id, name_norm, kind))
+entities(id uuid pk, tenant_id, subject_id text, name text, name_norm text,
+         unique (tenant_id, subject_id, name_norm))
 
 facts(id uuid pk, tenant_id, subject_id text,
       chain_id uuid not null,              -- compartido por un hecho y todos sus sucesores
@@ -348,7 +346,7 @@ audit_log(id bigserial pk, tenant_id, api_key_id uuid, action text, subject_ref 
 
 - `create unique index facts_one_active_per_chain on facts (tenant_id, chain_id) where status = 'active'` — invariante I3 en la base, no solo en el código.
 - `(tenant_id, subject_id, status)` en `facts`; `(tenant_id, subject_id, occurred_at)` en `episodes`.
-- GIN sobre `fts` en `facts` y `episodes`; GIN de trigramas sobre `entities.name_norm`.
+- GIN sobre `fts` en `facts` y `episodes`. `entities` no tiene índice de trigramas: la coincidencia recorre las entidades de un sujeto por su índice único, que empieza por `tenant_id` (T-017).
 - **Sin índice vectorial en v1.** La búsqueda es `order by embedding <=> $1` restringida por `(tenant_id, subject_id)`, exacta, sobre unos miles de filas. Se revisa con A-7.
 - `audit_log.subject_ref` es `sha256(tenant_id || subject_id)`: permite demostrar que una purga ocurrió sin conservar el identificador.
 - `fact_sources` conserva la procedencia aunque el episodio desaparezca. Al resumir, sus filas se reapuntan al episodio `summary` y la instantánea (`session_id`, `seq`, `occurred_at`, `role`) conserva la ronda original; si un episodio se borra por otra vía, `episode_id` pasa a nulo y la instantánea sigue ahí.

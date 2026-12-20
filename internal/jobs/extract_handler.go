@@ -97,12 +97,11 @@ func embedFacts(ctx context.Context, embed Embed, cands []extract.Candidate, eps
 	return facts, nil
 }
 
-// newFact keeps the object as a plain value, because linking it to an
-// entity needs the entities table (T-017). The fact's trust is the least
-// trusted one among its sources.
+// newFact is the fact of c, whose trust is the least trusted one among its
+// sources.
 func newFact(c extract.Candidate, vec []float32, bySeq map[int]store.SessionEpisode) store.NewFact {
 	f := store.NewFact{
-		Predicate: c.Predicate, ObjectValue: c.Object, Statement: c.Statement,
+		Subject: c.Subject, Predicate: c.Predicate, Object: c.Object, ObjectIsEntity: c.ObjectIsEntity, Statement: c.Statement,
 		ValidFrom: c.ValidFrom, ValidTo: c.ValidTo, Trust: "user", Confidence: c.Confidence, Embedding: vec,
 	}
 	for _, seq := range c.SourceSeq {

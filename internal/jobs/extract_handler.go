@@ -2,14 +2,18 @@ package jobs
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DrewGGM/mnemo/internal/extract"
+	"github.com/DrewGGM/mnemo/internal/resolve"
 	"github.com/DrewGGM/mnemo/internal/store"
 )
 
@@ -17,12 +21,23 @@ import (
 // (docs/architecture.md §9).
 const extractContext = 4
 
+// neighbourLimit bounds the stored facts with a candidate's subject entity
+// and predicate that its verdict sees, besides the nearest by vector.
+const neighbourLimit = 10
+
 // Embed embeds texts, one vector per text in their order.
 type Embed func(ctx context.Context, texts []string) ([][]float32, error)
 
 // Extract returns the handler of extract jobs: it reads the batch of the
 // job with the messages before it, extracts their facts with one extractor
-// call and embeds them; its Commit stores each fact as active.
+// call, embeds them and asks for a verdict on those that have stored
+// neighbours (extract.Verdicts). Its Commit places each candidate among the
+// stored facts with resolve.Plan and applies the transitions, one Commit
+// of the subject at a time. If the neighbours changed since the verdict, as
+// when another process's job superseded one or stored a new one, the job
+// goes back to the queue without spending its attempt and runs again on the
+// new state; within a process, Worker runs one extraction of a subject at a
+// time, so that only happens between processes.
 func Extract(pool *pgxpool.Pool, chat extract.ChatModel, embed Embed) Handler {
 	return func(ctx context.Context, job store.Job) (Commit, error) {
 		batch, err := readBatch(job)
@@ -43,13 +58,169 @@ func Extract(pool *pgxpool.Pool, chat extract.ChatModel, embed Embed) Handler {
 		if err != nil {
 			return nil, stageFailed("embedding the facts failed", err)
 		}
-		return func(ctx context.Context, tx pgx.Tx) (any, error) {
-			if _, err := store.InsertFacts(ctx, tx, s, facts); err != nil {
-				return nil, err
-			}
-			return map[string]int{"facts": len(facts)}, nil
-		}, nil
+		neighbours, err := findNeighbours(ctx, pool, s, facts)
+		if err != nil {
+			return nil, stageFailed("reading the stored facts failed", err)
+		}
+		verdicts, _, err := extract.Verdicts(ctx, chat, cands, forVerdicts(neighbours))
+		if err != nil {
+			return nil, stageFailed("the verdict failed", err)
+		}
+		r := resolution{scope: s, facts: facts, ids: newIDs(len(facts)), verdicts: verdicts, neighbours: neighbours}
+		return r.commit, nil
 	}
+}
+
+// staleReason is the job's error while it waits to run again on facts that
+// changed under it.
+const staleReason = "the stored facts changed while the batch was resolved; it runs again"
+
+// resolution is what a job decided about its facts outside the transaction:
+// the identifiers of the new facts, the verdicts, and the neighbours the
+// verdicts saw.
+type resolution struct {
+	scope      store.Scope
+	facts      []store.NewFact
+	ids        [][16]byte
+	verdicts   map[int]resolve.Verdict
+	neighbours map[int][]store.Neighbour
+}
+
+func (r resolution) commit(ctx context.Context, tx pgx.Tx) (any, error) {
+	if err := store.LockSubject(ctx, tx, r.scope); err != nil {
+		return nil, err
+	}
+	again, err := neighboursIn(ctx, tx, r.scope, r.facts)
+	if err != nil {
+		return nil, err
+	}
+	if !sameNeighbours(r.neighbours, again) {
+		return nil, Postpone(0, staleReason)
+	}
+	current := slices.Collect(maps.Values(neighbourFacts(again)))
+	now := time.Now()
+	content := make(map[[16]byte]store.NewFact, len(r.facts))
+	var ts []resolve.Transition
+	inserted := 0
+	for i, f := range r.facts {
+		c := resolve.Candidate{ID: r.ids[i], Trust: resolve.Trust(f.Trust), ValidFrom: f.ValidFrom, ValidTo: f.ValidTo}
+		planned, err := plan(c, current, r.verdicts[i], now)
+		if err != nil {
+			return nil, err
+		}
+		current = advance(current, planned)
+		content[c.ID] = f
+		for _, t := range planned {
+			if t.NewFact != nil {
+				inserted++
+			}
+		}
+		ts = append(ts, planned...)
+	}
+	if err := store.ApplyTransitions(ctx, tx, r.scope, ts, content); err != nil {
+		return nil, err
+	}
+	return map[string]int{"facts": inserted}, nil
+}
+
+// plan is resolve.Plan, except for a verdict that Plan refuses
+// (ErrInvalidVerdict), as when an earlier candidate of the batch superseded
+// its target: a refused supersede adds the candidate, and a refused
+// duplicate drops it, rather than storing again what is no longer true.
+func plan(c resolve.Candidate, current []resolve.Fact, v resolve.Verdict, now time.Time) ([]resolve.Transition, error) {
+	ts, err := resolve.Plan(c, current, v, now)
+	switch {
+	case err == nil || !errors.Is(err, resolve.ErrInvalidVerdict):
+		return ts, err
+	case v.Kind == resolve.VerdictSupersede:
+		return resolve.Plan(c, current, resolve.Verdict{Kind: resolve.VerdictAdd}, now)
+	}
+	return nil, nil
+}
+
+// advance returns facts after ts, so that the next candidate of the batch
+// is planned against the state this one leaves.
+func advance(facts []resolve.Fact, ts []resolve.Transition) []resolve.Fact {
+	for _, t := range ts {
+		if t.NewFact != nil {
+			facts = append(facts, *t.NewFact)
+			continue
+		}
+		i := slices.IndexFunc(facts, func(f resolve.Fact) bool { return f.ID == t.FactID })
+		switch t.Kind {
+		case resolve.TransitionSupersede:
+			facts[i].Status, facts[i].ValidTo, facts[i].SupersededBy = resolve.StatusSuperseded, t.ValidTo, t.SupersededBy
+		case resolve.TransitionConfirm:
+			facts[i].Status = resolve.StatusActive
+		}
+	}
+	return facts
+}
+
+// findNeighbours returns the stored neighbours of each fact, by its index.
+func findNeighbours(ctx context.Context, pool *pgxpool.Pool, s store.Scope, facts []store.NewFact) (out map[int][]store.Neighbour, err error) {
+	err = store.WithScope(ctx, pool, s, func(tx pgx.Tx) error {
+		out, err = neighboursIn(ctx, tx, s, facts)
+		return err
+	})
+	return out, err
+}
+
+func neighboursIn(ctx context.Context, tx pgx.Tx, s store.Scope, facts []store.NewFact) (map[int][]store.Neighbour, error) {
+	out := make(map[int][]store.Neighbour, len(facts))
+	for i, f := range facts {
+		ns, err := store.FindNeighbours(ctx, tx, s, store.NeighbourQuery{Subject: f.Subject, Predicate: f.Predicate, Embedding: f.Embedding}, neighbourLimit)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = ns
+	}
+	return out, nil
+}
+
+// sameNeighbours reports whether every fact has the same neighbours, in the
+// same order, in a and b. Only active facts are neighbours, and nothing
+// changes an active fact's state without it ceasing to be active.
+func sameNeighbours(a, b map[int][]store.Neighbour) bool {
+	for i, ns := range a {
+		if !slices.EqualFunc(ns, b[i], func(x, y store.Neighbour) bool { return x.ID == y.ID }) {
+			return false
+		}
+	}
+	return len(a) == len(b)
+}
+
+// neighbourFacts returns the neighbours of every fact once, by identifier.
+func neighbourFacts(neighbours map[int][]store.Neighbour) map[[16]byte]resolve.Fact {
+	out := map[[16]byte]resolve.Fact{}
+	for _, ns := range neighbours {
+		for _, n := range ns {
+			out[n.ID] = n.Fact
+		}
+	}
+	return out
+}
+
+func forVerdicts(neighbours map[int][]store.Neighbour) map[int][]extract.Neighbour {
+	out := make(map[int][]extract.Neighbour, len(neighbours))
+	for i, ns := range neighbours {
+		for _, n := range ns {
+			out[i] = append(out[i], extract.Neighbour{ID: n.ID, Statement: n.Statement, ValidFrom: n.ValidFrom, ValidTo: n.ValidTo})
+		}
+	}
+	return out
+}
+
+// newIDs returns n random version 4 UUIDs, the identifiers of the facts a
+// job may insert: resolve.Plan needs them before anything is stored.
+func newIDs(n int) [][16]byte {
+	ids := make([][16]byte, n)
+	for i := range ids {
+		_, _ = rand.Read(ids[i][:]) // crypto/rand.Read never returns an error
+		ids[i][6] = ids[i][6]&0x0f | 0x40
+		ids[i][8] = ids[i][8]&0x3f | 0x80
+	}
+	return ids
 }
 
 func readBatch(job store.Job) (store.Batch, error) {

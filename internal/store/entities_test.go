@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// resolve runs ResolveEntity in a transaction of its own.
-func resolve(t *testing.T, pool *pgxpool.Pool, s Scope, name string) (id [16]byte, created bool) {
+// resolveName runs ResolveEntity in a transaction of its own.
+func resolveName(t *testing.T, pool *pgxpool.Pool, s Scope, name string) (id [16]byte, created bool) {
 	t.Helper()
 	err := WithScope(t.Context(), pool, s, func(tx pgx.Tx) error {
 		var err error
@@ -37,11 +37,11 @@ func entitySubject(t *testing.T, pool *pgxpool.Pool) Scope {
 func TestEntities_SameNormalizedNameMatches(t *testing.T) {
 	pool, _ := factsDB(t)
 	s := entitySubject(t, pool)
-	first, created := resolve(t, pool, s, "La Universidad EAFIT")
+	first, created := resolveName(t, pool, s, "La Universidad EAFIT")
 	if !created {
 		t.Fatal("the first mention did not create the entity")
 	}
-	if again, created := resolve(t, pool, s, "universidad   eafit"); again != first || created {
+	if again, created := resolveName(t, pool, s, "universidad   eafit"); again != first || created {
 		t.Errorf("second mention = %x (created %v), want the entity %x", again, created, first)
 	}
 }
@@ -49,8 +49,8 @@ func TestEntities_SameNormalizedNameMatches(t *testing.T) {
 func TestEntities_SimilarNameMatches(t *testing.T) {
 	pool, _ := factsDB(t)
 	s := entitySubject(t, pool)
-	first, _ := resolve(t, pool, s, "María Fernanda López")
-	if again, created := resolve(t, pool, s, "Maria Fernanda Lopes"); again != first || created {
+	first, _ := resolveName(t, pool, s, "María Fernanda López")
+	if again, created := resolveName(t, pool, s, "Maria Fernanda Lopes"); again != first || created {
 		t.Errorf("similar mention = %x (created %v), want the entity %x", again, created, first)
 	}
 }
@@ -58,8 +58,8 @@ func TestEntities_SimilarNameMatches(t *testing.T) {
 func TestEntities_DissimilarNameCreates(t *testing.T) {
 	pool, _ := factsDB(t)
 	s := entitySubject(t, pool)
-	ana, _ := resolve(t, pool, s, "Ana")
-	if anais, created := resolve(t, pool, s, "Anaís"); anais == ana || !created {
+	ana, _ := resolveName(t, pool, s, "Ana")
+	if anais, created := resolveName(t, pool, s, "Anaís"); anais == ana || !created {
 		t.Errorf("Anaís = %x (created %v), want a new entity apart from Ana %x", anais, created, ana)
 	}
 }
@@ -80,7 +80,7 @@ func TestEntities_ExactNameBeatsEquallySimilar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("insert the entities: %v", err)
 	}
-	if got, _ := resolve(t, pool, s, "La Universidad EAFIT"); got != exact {
+	if got, _ := resolveName(t, pool, s, "La Universidad EAFIT"); got != exact {
 		t.Errorf("resolved to %x, want the entity with the exact name %x", got, exact)
 	}
 }
@@ -90,8 +90,8 @@ func TestEntities_ExactNameBeatsEquallySimilar(t *testing.T) {
 func TestEntities_NameWithoutTrigramsMatchesExactly(t *testing.T) {
 	pool, _ := factsDB(t)
 	s := entitySubject(t, pool)
-	first, _ := resolve(t, pool, s, "#!")
-	if again, created := resolve(t, pool, s, "#!"); again != first || created {
+	first, _ := resolveName(t, pool, s, "#!")
+	if again, created := resolveName(t, pool, s, "#!"); again != first || created {
 		t.Errorf("second mention = %x (created %v), want the entity %x", again, created, first)
 	}
 }
@@ -175,8 +175,8 @@ func waitForLock(t *testing.T, pool *pgxpool.Pool) {
 func TestFR5_SameNameTwoSubjectsTwoEntities(t *testing.T) {
 	pool, _ := factsDB(t)
 	a, b := entitySubject(t, pool), entitySubject(t, pool)
-	idA, _ := resolve(t, pool, a, "Laura")
-	idB, createdB := resolve(t, pool, b, "Laura")
+	idA, _ := resolveName(t, pool, a, "Laura")
+	idB, createdB := resolveName(t, pool, b, "Laura")
 	if idA == idB || !createdB {
 		t.Errorf("subject B's Laura = %x (created %v), want an entity apart from subject A's %x", idB, createdB, idA)
 	}
@@ -204,8 +204,8 @@ func TestFR5_EntityObjectLinked(t *testing.T) {
 	f.Predicate, f.Object, f.ObjectIsEntity = "sister", "Laura", true
 	insertFacts(t, pool, s, f)
 
-	user, _ := resolve(t, pool, s, "user")
-	laura, _ := resolve(t, pool, s, "laura")
+	user, _ := resolveName(t, pool, s, "user")
+	laura, _ := resolveName(t, pool, s, "laura")
 	subject, object, value := factEntityColumns(t, pool, s)
 	if subject == nil || *subject != user {
 		t.Errorf("subject_entity_id = %v, want the user's entity %x", subject, user)

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DrewGGM/mnemo/internal/extract"
+	"github.com/DrewGGM/mnemo/internal/resolve"
 )
 
 // SessionEpisode is an episode as the extractor reads it.
@@ -77,13 +78,44 @@ WHERE tenant_id = $1 AND subject_id = $2 AND session_id = $3 AND seq < $4
 ORDER BY seq DESC
 LIMIT $5`
 
-// Each fact starts its own chain; superseding it later keeps the chain_id.
 const insertFactSQL = `
-INSERT INTO facts (tenant_id, subject_id, chain_id, subject_entity_id, predicate, object_entity_id,
-                   object_value, statement, valid_from, valid_to, status, trust, confidence, embedding, fts)
-VALUES ($1, $2, gen_random_uuid(), $3, $4, $5, $6, $7, $8, $9, 'active', $10, $11, $12::vector,
-        to_tsvector((SELECT fts_config FROM tenants WHERE id = $1), $7))
-RETURNING id`
+INSERT INTO facts (tenant_id, subject_id, id, chain_id, status, superseded_by, subject_entity_id, predicate,
+                   object_entity_id, object_value, statement, valid_from, valid_to, trust, confidence, embedding, fts)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::vector,
+        to_tsvector((SELECT fts_config FROM tenants WHERE id = $1), $11))`
+
+// The fact's validity closes and it stops being believed now; superseded_by
+// is set once its successor exists, which the foreign key needs.
+const closeFactSQL = `
+UPDATE facts SET status = 'superseded', valid_to = $4, invalidated_at = now()
+WHERE tenant_id = $1 AND subject_id = $2 AND id = $3 AND status = 'active'`
+
+const pointFactSQL = `
+UPDATE facts SET superseded_by = $4 WHERE tenant_id = $1 AND subject_id = $2 AND id = $3`
+
+const confirmFactSQL = `
+UPDATE facts SET status = 'active', last_confirmed_at = now()
+WHERE tenant_id = $1 AND subject_id = $2 AND id = $3 AND status IN ('active', 'archived')`
+
+const factStateColumns = `id, chain_id, status, trust, valid_from, valid_to, superseded_by`
+
+// Neighbours share the candidate's subject entity: those with its predicate,
+// newest first, and then the nearest by vector.
+const neighboursByPredicateSQL = `
+SELECT ` + factStateColumns + `, statement FROM facts
+WHERE tenant_id = $1 AND subject_id = $2 AND status = 'active' AND subject_entity_id = $3 AND predicate = $4
+ORDER BY valid_from DESC NULLS LAST, id
+LIMIT $5`
+
+const neighboursByVectorSQL = `
+SELECT ` + factStateColumns + `, statement FROM facts
+WHERE tenant_id = $1 AND subject_id = $2 AND status = 'active' AND subject_entity_id = $3 AND embedding IS NOT NULL
+ORDER BY embedding <=> $4::vector, id
+LIMIT $5`
+
+// The key of a subject's lock is a hash of its tenant and identifier; two
+// subjects whose keys collide only wait for each other.
+const lockSubjectSQL = `SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text || '/' || $2::text, 0))`
 
 // The snapshot is copied from the episode in the same statement, so it is
 // what the episode said when the fact was stored.
@@ -142,47 +174,190 @@ func ExtractionWindow(ctx context.Context, pool *pgxpool.Pool, s Scope, sessionI
 	return before, batch, nil
 }
 
-// InsertFacts stores facts as active in tx, each in a chain of its own, with
-// its entities resolved (ResolveEntity) and a fact_sources row per source
-// episode, and returns their identifiers in the order of facts.
-func InsertFacts(ctx context.Context, tx pgx.Tx, s Scope, facts []NewFact) ([][16]byte, error) {
-	entities, err := resolveEntities(ctx, tx, s, facts)
-	if err != nil {
-		return nil, fmt.Errorf("insert facts: %w", err)
-	}
-	ids := make([][16]byte, len(facts))
-	for i, f := range facts {
-		id, err := insertFact(ctx, tx, s, f, entities)
-		if err != nil {
-			return nil, fmt.Errorf("insert facts: fact %d: %w", i, err)
+// ApplyTransitions applies the transitions that resolve.Plan returned for a
+// batch, all in tx. content holds, by the identifier of each fact that a
+// transition inserts, what the fact says; its entities are resolved first
+// (ResolveEntity), in the order of their names. A transition on a fact that
+// is no longer in the state it needs, such as superseding a fact another
+// transaction already superseded, fails with ErrStaleFacts.
+func ApplyTransitions(ctx context.Context, tx pgx.Tx, s Scope, ts []resolve.Transition, content map[[16]byte]NewFact) error {
+	var inserted []NewFact
+	for _, t := range ts {
+		if t.NewFact != nil {
+			inserted = append(inserted, content[t.FactID])
 		}
-		ids[i] = id
 	}
-	return ids, nil
+	entities, err := resolveEntities(ctx, tx, s, inserted)
+	if err != nil {
+		return fmt.Errorf("apply transitions: %w", err)
+	}
+	// Close the superseded facts before inserting their successors, which
+	// may be the active facts of the same chains, and point to them after.
+	for _, phase := range []func(resolve.Transition) error{
+		func(t resolve.Transition) error { return closeFact(ctx, tx, s, t) },
+		func(t resolve.Transition) error { return insertTransition(ctx, tx, s, t, content, entities) },
+		func(t resolve.Transition) error { return pointFact(ctx, tx, s, t) },
+	} {
+		for _, t := range ts {
+			if err := phase(t); err != nil {
+				return fmt.Errorf("apply transitions: fact %x: %w", t.FactID, err)
+			}
+		}
+	}
+	return nil
 }
 
-func insertFact(ctx context.Context, tx pgx.Tx, s Scope, f NewFact, entities map[string][16]byte) ([16]byte, error) {
-	var id [16]byte
+// ErrStaleFacts is a transition on a fact that another transaction changed
+// since the transition was planned.
+var ErrStaleFacts = errors.New("the facts changed since the transitions were planned")
+
+func closeFact(ctx context.Context, tx pgx.Tx, s Scope, t resolve.Transition) error {
+	sql, args := "", []any{s.TenantID, s.SubjectID, t.FactID}
+	switch t.Kind {
+	case resolve.TransitionSupersede:
+		sql, args = closeFactSQL, append(args, t.ValidTo)
+	case resolve.TransitionConfirm:
+		sql = confirmFactSQL
+	default:
+		return nil
+	}
+	tag, err := tx.Exec(ctx, sql, args...)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrStaleFacts
+	}
+	return err
+}
+
+func pointFact(ctx context.Context, tx pgx.Tx, s Scope, t resolve.Transition) error {
+	if t.Kind != resolve.TransitionSupersede {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, pointFactSQL, s.TenantID, s.SubjectID, t.FactID, *t.SupersededBy)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrStaleFacts
+	}
+	return err
+}
+
+func insertTransition(ctx context.Context, tx pgx.Tx, s Scope, t resolve.Transition, content map[[16]byte]NewFact, entities map[string][16]byte) error {
+	if t.NewFact == nil {
+		return nil
+	}
+	f, ok := content[t.FactID]
+	if !ok {
+		return errors.New("no content for the inserted fact")
+	}
 	sources := slices.Clone(f.Sources)
 	slices.SortFunc(sources, func(a, b [16]byte) int { return slices.Compare(a[:], b[:]) })
 	sources = slices.Compact(sources)
 	if len(sources) == 0 {
-		return id, errors.New("no source episodes")
+		return errors.New("no source episodes")
 	}
+	n := t.NewFact
 	subject, object, value := factEntities(f, entities)
-	err := tx.QueryRow(ctx, insertFactSQL, s.TenantID, s.SubjectID, subject, f.Predicate, object, value, f.Statement,
-		f.ValidFrom, f.ValidTo, f.Trust, f.Confidence, vectorLiteral(f.Embedding)).Scan(&id)
+	_, err := tx.Exec(ctx, insertFactSQL, s.TenantID, s.SubjectID, n.ID, n.ChainID, string(n.Status), n.SupersededBy,
+		subject, f.Predicate, object, value, f.Statement, n.ValidFrom, n.ValidTo, string(n.Trust), f.Confidence,
+		vectorLiteral(f.Embedding))
 	if err != nil {
-		return id, err
+		return err
 	}
-	tag, err := tx.Exec(ctx, insertSourcesSQL, s.TenantID, id, s.SubjectID, sources)
+	tag, err := tx.Exec(ctx, insertSourcesSQL, s.TenantID, n.ID, s.SubjectID, sources)
 	if err != nil {
-		return id, fmt.Errorf("insert sources: %w", err)
+		return fmt.Errorf("insert sources: %w", err)
 	}
-	if n := tag.RowsAffected(); n != int64(len(sources)) {
-		return id, fmt.Errorf("%d of %d source episodes belong to the subject", n, len(sources))
+	if got := tag.RowsAffected(); got != int64(len(sources)) {
+		return fmt.Errorf("%d of %d source episodes belong to the subject", got, len(sources))
 	}
-	return id, nil
+	return nil
+}
+
+// Neighbour is an active fact that a candidate may replace or repeat.
+type Neighbour struct {
+	resolve.Fact
+	Statement string
+}
+
+// NeighbourQuery is the candidate whose neighbours FindNeighbours looks for.
+type NeighbourQuery struct {
+	Subject   string
+	Predicate string
+	Embedding []float32
+}
+
+// neighboursByVector is how many of a candidate's neighbours come from the
+// nearest by vector (docs/architecture.md §9).
+const neighboursByVector = 5
+
+// FindNeighbours returns the active facts of the subject whose subject
+// entity is the one q.Subject names: up to limit with q.Predicate, newest
+// first, and then the neighboursByVector nearest to q.Embedding among the
+// rest. A name that matches no entity has no neighbours.
+func FindNeighbours(ctx context.Context, tx pgx.Tx, s Scope, q NeighbourQuery, limit int) ([]Neighbour, error) {
+	entity, err := matchEntity(ctx, tx, s, extract.NormalizeName(q.Subject))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find neighbours: %w", err)
+	}
+	found, err := queryNeighbours(ctx, tx, neighboursByPredicateSQL, s.TenantID, s.SubjectID, entity, q.Predicate, limit)
+	if err != nil {
+		return nil, fmt.Errorf("find neighbours: %w", err)
+	}
+	near, err := queryNeighbours(ctx, tx, neighboursByVectorSQL, s.TenantID, s.SubjectID, entity, vectorLiteral(q.Embedding),
+		neighboursByVector+len(found))
+	if err != nil {
+		return nil, fmt.Errorf("find neighbours: %w", err)
+	}
+	added := 0
+	for _, n := range near {
+		if added == neighboursByVector {
+			break
+		}
+		if !slices.ContainsFunc(found, func(f Neighbour) bool { return f.ID == n.ID }) {
+			found, added = append(found, n), added+1
+		}
+	}
+	return found, nil
+}
+
+func queryNeighbours(ctx context.Context, tx pgx.Tx, sql string, args ...any) ([]Neighbour, error) {
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Neighbour, error) {
+		var n Neighbour
+		err := scanFactState(row, &n.Fact, &n.Statement)
+		return n, err
+	})
+}
+
+// LockSubject makes the transactions that call it for the same subject run
+// one after the other, until tx ends. Every transaction that changes the
+// state of a subject's facts takes it first, so that one that places new
+// facts among the stored ones sees the others' changes before it decides.
+func LockSubject(ctx context.Context, tx pgx.Tx, s Scope) error {
+	if _, err := tx.Exec(ctx, lockSubjectSQL, s.TenantID, s.SubjectID); err != nil {
+		return fmt.Errorf("lock subject: %w", err)
+	}
+	return nil
+}
+
+func scanFactState(row pgx.CollectableRow, f *resolve.Fact, more ...any) error {
+	var status, trust string
+	var supersededBy pgtype.UUID
+	dest := append([]any{&f.ID, &f.ChainID, &status, &trust, &f.ValidFrom, &f.ValidTo, &supersededBy}, more...)
+	if err := row.Scan(dest...); err != nil {
+		return err
+	}
+	f.Status, f.Trust = resolve.Status(status), resolve.Trust(trust)
+	f.ValidFrom, f.ValidTo = inUTC(f.ValidFrom), inUTC(f.ValidTo)
+	if supersededBy.Valid {
+		id := [16]byte(supersededBy.Bytes)
+		f.SupersededBy = &id
+	}
+	return nil
 }
 
 // factEntities returns the entity columns of f from the entities that

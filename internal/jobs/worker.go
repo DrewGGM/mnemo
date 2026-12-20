@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -35,6 +36,11 @@ const (
 	// DefaultConcurrency is how many jobs a worker runs at once (ADR-0005),
 	// which also bounds the concurrent calls to the models.
 	DefaultConcurrency = 4
+	// busyWait is the least an extract job waits, plus up to as much again
+	// at random, before a worker claims it again while the worker runs
+	// another extraction of its subject: long enough that a subject with
+	// many queued jobs does not keep the worker claiming and releasing them.
+	busyWait = 5 * time.Second
 )
 
 // Handler runs the slow part of a job, such as a model call, outside any
@@ -65,6 +71,11 @@ type Worker struct {
 	// recorded: done, error, postponed or lease_lost, and how long it took
 	// from its claim.
 	Ran func(kind, outcome string, d time.Duration)
+
+	// extracting holds the scopes whose extraction runs, so that the jobs of
+	// a subject see each other's facts (Extract) instead of finding them
+	// changed at commit and paying for the extraction again.
+	extracting sync.Map
 }
 
 // Postpone returns the error with which a Handler puts its job back in the
@@ -117,7 +128,8 @@ func (w *Worker) Run(ctx context.Context) {
 // when the process stops, it records nothing: the job is claimed again
 // when its lease runs out. A job of a kind without handler goes back to
 // the queue without spending an attempt, for a worker that has one: several
-// processes may share the database with different models configured.
+// processes may share the database with different models configured. So
+// does an extract job of a subject whose extraction this worker runs.
 func (w *Worker) run(ctx context.Context, job store.Job) {
 	log := w.Logger.With("job", job.ID, "kind", job.Kind, "attempt", job.Attempt)
 	handle, ok := w.Handlers[job.Kind]
@@ -127,6 +139,14 @@ func (w *Worker) run(ctx context.Context, job store.Job) {
 		return
 	}
 	start := time.Now()
+	if job.Kind == "extract" {
+		if _, busy := w.extracting.LoadOrStore(job.Scope(), true); busy {
+			w.release(ctx, log, job, &postponed{wait: busyWait + rand.N(busyWait), reason: "another extraction of the subject is running"})
+			w.ran(job, "postponed", start)
+			return
+		}
+		defer w.extracting.Delete(job.Scope())
+	}
 	err := w.attempt(ctx, job, handle)
 	var p *postponed
 	switch {

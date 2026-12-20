@@ -20,13 +20,15 @@ import (
 //go:embed prompts/extract_v1.txt
 var promptFile string
 
-// systemPrompt is the prompt without its version line. A checkout with
-// core.autocrlf turns its line ends into CRLF, which would change the text
-// the model receives on Windows builds.
-var systemPrompt = func() string {
-	_, text, _ := strings.Cut(strings.ReplaceAll(promptFile, "\r\n", "\n"), "\n")
+var systemPrompt = withoutVersionLine(promptFile)
+
+// withoutVersionLine is a prompt file without its first line, the prompt's
+// version. A checkout with core.autocrlf turns its line ends into CRLF,
+// which would change the text the model receives on Windows builds.
+func withoutVersionLine(file string) string {
+	_, text, _ := strings.Cut(strings.ReplaceAll(file, "\r\n", "\n"), "\n")
 	return text
-}()
+}
 
 // schema is the answer format in the strict mode of OpenAI-compatible
 // endpoints: every property required, no additional ones. Unknown dates are
@@ -91,21 +93,33 @@ type Candidate struct {
 // ErrInvalidOutput. Candidates that break a rule of Candidate, or whose
 // statement is empty or too long, are dropped. Usage adds up every call.
 func Extract(ctx context.Context, chat ChatModel, w Window) ([]Candidate, provider.Usage, error) {
-	user := userTurn(w)
-	req := provider.ChatRequest{System: systemPrompt, User: user, JSONSchema: []byte(schema)}
+	req := provider.ChatRequest{System: systemPrompt, User: userTurn(w), JSONSchema: []byte(schema)}
+	var cands []Candidate
+	usage, err := complete(ctx, chat, req, func(text string) (err error) {
+		cands, err = parse(text, w)
+		return err
+	})
+	if err != nil {
+		return nil, usage, fmt.Errorf("extract: %w", err)
+	}
+	return cands, usage, nil
+}
+
+// complete sends req and passes the answer to parse. An answer that parse
+// rejects is asked again once, with parse's error appended; a second one
+// returns that error. Usage adds up the calls.
+func complete(ctx context.Context, chat ChatModel, req provider.ChatRequest, parse func(text string) error) (provider.Usage, error) {
+	user := req.User
 	var usage provider.Usage
 	for attempt := 0; ; attempt++ {
 		resp, err := chat.Complete(ctx, req)
 		usage = addUsage(usage, resp.Usage)
 		if err != nil {
-			return nil, usage, fmt.Errorf("extract: %w", err)
+			return usage, err
 		}
-		cands, err := parse(resp.Text, w)
-		if err == nil {
-			return cands, usage, nil
-		}
-		if attempt == 1 {
-			return nil, usage, fmt.Errorf("extract: %w", err)
+		err = parse(resp.Text)
+		if err == nil || attempt == 1 {
+			return usage, err
 		}
 		req.User = user + "\n\nYour previous answer was rejected: " + err.Error() +
 			"\nAnswer again with JSON that follows the schema."

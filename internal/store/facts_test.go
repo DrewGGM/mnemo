@@ -3,6 +3,7 @@
 package store
 
 import (
+	"crypto/rand"
 	"errors"
 	"slices"
 	"testing"
@@ -11,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/DrewGGM/mnemo/internal/resolve"
 )
 
 // factsDB is a freshly migrated database of the test's own, with a pool of
@@ -44,19 +47,35 @@ func insertFacts(t *testing.T, pool *pgxpool.Pool, s Scope, facts ...NewFact) []
 	t.Helper()
 	ids, err := tryInsertFacts(t, pool, s, facts)
 	if err != nil {
-		t.Fatalf("InsertFacts: %v", err)
+		t.Fatalf("ApplyTransitions: %v", err)
 	}
 	return ids
 }
 
-// tryInsertFacts runs InsertFacts in a transaction of its own.
+// tryInsertFacts adds facts, each in a chain of its own, as the transitions
+// of verdict add, in a transaction of its own.
 func tryInsertFacts(t *testing.T, pool *pgxpool.Pool, s Scope, facts []NewFact) (ids [][16]byte, err error) {
 	t.Helper()
+	var ts []resolve.Transition
+	content := map[[16]byte]NewFact{}
+	for _, f := range facts {
+		c := resolve.Candidate{ID: newID(), Trust: resolve.Trust(f.Trust), ValidFrom: f.ValidFrom, ValidTo: f.ValidTo}
+		plan, err := resolve.Plan(c, nil, resolve.Verdict{Kind: resolve.VerdictAdd}, time.Now())
+		if err != nil {
+			t.Fatalf("Plan: %v", err)
+		}
+		ts, content[c.ID], ids = append(ts, plan...), f, append(ids, c.ID)
+	}
 	err = WithScope(t.Context(), pool, s, func(tx pgx.Tx) error {
-		ids, err = InsertFacts(t.Context(), tx, s, facts)
-		return err
+		return ApplyTransitions(t.Context(), tx, s, ts, content)
 	})
 	return ids, err
+}
+
+func newID() [16]byte {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	return id
 }
 
 // snapshot is the provenance of the episode that insertOne stores first.
@@ -154,7 +173,7 @@ func TestFacts_InsertRejectsSourceOfAnotherSubject(t *testing.T) {
 	insertOne(t, pool, s, "I have a dog")
 
 	if _, err := tryInsertFacts(t, pool, s, []NewFact{newFact("The user lives in Medellin", foreign)}); err == nil {
-		t.Fatal("InsertFacts with an episode of another subject succeeded, want an error")
+		t.Fatal("inserting a fact with an episode of another subject succeeded, want an error")
 	}
 	found, err := SearchFactsByVector(t.Context(), pool, s, unitVector(0), 40)
 	if err != nil {
@@ -170,7 +189,7 @@ func TestFacts_InsertRejectsFactWithoutSources(t *testing.T) {
 	s := devScope(t)
 	insertOne(t, pool, s, "I moved to Medellin")
 	if _, err := tryInsertFacts(t, pool, s, []NewFact{newFact("The user lives in Medellin")}); err == nil {
-		t.Error("InsertFacts without sources succeeded, want an error")
+		t.Error("inserting a fact without sources succeeded, want an error")
 	}
 }
 

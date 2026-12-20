@@ -59,7 +59,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 
 - [x] T-017 Entidades y aristas del grafo
 - [x] T-018 Núcleo puro de resolución de conflictos
-- [ ] T-019 Resolución integrada: veredicto del modelo y transacción
+- [x] T-019 Resolución integrada: veredicto del modelo y transacción
 - [ ] T-020 Consulta con fecha de referencia y línea de tiempo
 - [ ] T-021 Fuente léxica y fusión por rango recíproco
 - [ ] T-022 Fuente de grafo
@@ -456,18 +456,18 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-6, FR-7 · **Decisión:** ADR-0002, ADR-0005
 - **Depende de:** T-017, T-018
 - **Leer antes:** docs/architecture.md#9-algoritmos-que-fijan-el-comportamiento · docs/security-baseline.md#4-registro-de-amenazas (TH-4)
-- **Tocar solo:** internal/extract/verdict.go, internal/extract/prompts/verdict_v1.txt, internal/extract/verdict_test.go, internal/store/facts.go, internal/store/supersede_test.go, internal/jobs/extract_handler.go
+- **Tocar solo:** internal/extract/verdict.go, internal/extract/prompts/verdict_v1.txt, internal/extract/verdict_test.go, internal/store/facts.go, internal/store/supersede_test.go, internal/jobs/extract_handler.go, internal/extract/extract.go, internal/jobs/worker.go, internal/store/facts_test.go, internal/store/entities_test.go, internal/jobs/resolve_test.go, docs/open-questions.md, docs/plan/tasks.md (open-questions §3, fila T-019 de "Tocar solo")
 - **No tocar:** internal/resolve/**
 - **Interfaces:**
   - *Consume:* `resolve.Plan`, `store.ResolveEntity`, `extract.Extract`.
-  - *Produce:* `extract.Verdicts(ctx, chat, []extract.Candidate, neighbours map[int][]resolve.Fact) (map[int]resolve.Verdict, mnemo.Usage, error)`; `store.FindNeighbours(tx, c, limit int) ([]resolve.Fact, error)`; `store.ApplyTransitions(tx, []resolve.Transition) error`.
+  - *Produce:* `extract.Verdicts(ctx, chat, []extract.Candidate, neighbours map[int][]extract.Neighbour) (map[int]resolve.Verdict, provider.Usage, error)`; `store.FindNeighbours(ctx, tx, s store.Scope, q store.NeighbourQuery, limit int) ([]store.Neighbour, error)`; `store.LockSubject(ctx, tx, s) error`; `store.ApplyTransitions(ctx, tx, s, []resolve.Transition, content map[[16]byte]store.NewFact) error`, que sustituye a `store.InsertFacts`, y `store.ErrStaleFacts` (open-questions §3, fila T-019 de las interfaces).
 - **Hecho cuando:**
-  - [ ] Sin vecinos, el candidato se añade sin llamar al modelo; con enunciado normalizado idéntico a un vecino, se confirma sin llamar al modelo (prueba con un contador de llamadas).
-  - [ ] Con vecinos, una sola llamada por lote devuelve un veredicto por candidato, validado contra esquema; un veredicto que nombra un hecho no presentado se descarta y el candidato se añade.
-  - [ ] `TestFR6_SupersedeClosesValidity`: el escenario Bogotá → Medellín del PRD, de punta a punta con modelo guionizado.
-  - [ ] `TestFR7_DuplicateDoesNotAdd`: el número de hechos activos no cambia.
-  - [ ] `TestSupersede_Concurrent`: dos trabajos aplican a la vez sustituciones de la misma cadena; nunca hay dos activos con el mismo `chain_id`; el perdedor reintenta sobre el estado nuevo.
-  - [ ] Las transiciones de un lote y el registro de consumo se confirman en una sola transacción.
+  - [x] Sin vecinos, el candidato se añade sin llamar al modelo; con enunciado normalizado idéntico a un vecino, se confirma sin llamar al modelo (prueba con un contador de llamadas).
+  - [x] Con vecinos, una sola llamada por lote devuelve un veredicto por candidato, validado contra esquema; un veredicto que nombra un hecho no presentado se descarta y el candidato se añade.
+  - [x] `TestFR6_SupersedeClosesValidity`: el escenario Bogotá → Medellín del PRD, de punta a punta con modelo guionizado.
+  - [x] `TestFR7_DuplicateDoesNotAdd`: el número de hechos activos no cambia.
+  - [x] `TestSupersede_Concurrent`: dos trabajos aplican a la vez sustituciones de la misma cadena; nunca hay dos activos con el mismo `chain_id`; el perdedor reintenta sobre el estado nuevo.
+  - [x] Las transiciones de un lote y el resultado del trabajo se confirman en una sola transacción; el consumo se registra por llamada, en la suya, desde T-016 (open-questions §3, fila T-019 de las interfaces; replanteado por la regla 7).
 - **Verificar:** `go test ./internal/extract && go test -tags=integration ./internal/store ./internal/jobs -run 'TestFR6_|TestFR7_|TestSupersede_Concurrent' -count=20`
 - **Fuera de alcance:** ajuste del prompt de veredicto (se mide en T-032).
 - **Riesgo → mitigación:** el modelo sustituye en exceso → el veredicto solo ve vecinos con la misma entidad-sujeto; la tasa de sustituciones por sesión se imprime en el informe de evaluación.

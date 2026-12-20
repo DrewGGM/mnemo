@@ -292,7 +292,7 @@ episodes(id uuid pk, tenant_id, subject_id text, session_id text, seq int,
          content text check (octet_length(content) <= 32768),
          occurred_at timestamptz, recorded_at timestamptz default now(),
          trust text check (trust in ('user','assistant','untrusted')),
-         embedding vector(1024) null, fts tsvector, token_count int, api_key_id uuid,
+         embedding vector(1024) null, fts tsvector,
          unique (tenant_id, subject_id, session_id, seq))
 
 entities(id uuid pk, tenant_id, subject_id text, name text, name_norm text, kind text,

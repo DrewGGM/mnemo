@@ -1,5 +1,5 @@
 -- subject_entity_id and object_entity_id get their foreign keys to entities
--- in 0007_entities.sql, which creates that table (A-15, ADR-0007 decision 5).
+-- in 0008_entities.sql, which creates that table (A-15, ADR-0007 decision 5).
 CREATE TABLE facts (
     id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id         uuid NOT NULL,

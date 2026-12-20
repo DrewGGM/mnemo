@@ -142,7 +142,7 @@ func TestMigrate_TablesMatchDataModel(t *testing.T) {
 			"created_at timestamptz NO"},
 		"episodes": {"id uuid NO", "tenant_id uuid NO", "subject_id text NO", "session_id text NO", "seq int4 NO",
 			"role text NO", "content text NO", "occurred_at timestamptz NO", "recorded_at timestamptz NO",
-			"trust text NO", "embedding vector YES", "fts tsvector YES", "token_count int4 YES", "api_key_id uuid YES"},
+			"trust text NO", "embedding vector YES", "fts tsvector YES"},
 	}
 	for table, cols := range want {
 		got := queryStrings(t, conn, `SELECT column_name || ' ' || udt_name || ' ' || is_nullable

@@ -418,10 +418,10 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-5 · **Decisión:** ADR-0001, ADR-0002, ADR-0007
 - **Depende de:** T-015
 - **Leer antes:** docs/architecture.md#9-algoritmos-que-fijan-el-comportamiento · docs/prd.md#madrigueras-decididas-de-antemano
-- **Tocar solo:** internal/store/migrations/0007_entities.sql, internal/store/entities.go, internal/store/entities_test.go, internal/extract/normalize.go, internal/extract/normalize_test.go, internal/jobs/extract_handler.go
+- **Tocar solo:** internal/store/migrations/0008_entities.sql, internal/store/entities.go, internal/store/entities_test.go, internal/extract/normalize.go, internal/extract/normalize_test.go, internal/jobs/extract_handler.go
 - **No tocar:** internal/store/migrations/0002_facts.sql
 - **Interfaces:**
-  - *Produce:* `extract.NormalizeName(s string) string`; `store.ResolveEntity(tx, name, kind string) (entityID [16]byte, created bool, err error)`; columnas `subject_entity_id` y `object_entity_id` de `facts` pobladas; `0007_entities.sql` añade sus claves foráneas hacia `entities` con `ALTER TABLE` (A-15).
+  - *Produce:* `extract.NormalizeName(s string) string`; `store.ResolveEntity(tx, name, kind string) (entityID [16]byte, created bool, err error)`; columnas `subject_entity_id` y `object_entity_id` de `facts` pobladas; `0008_entities.sql` añade sus claves foráneas hacia `entities` con `ALTER TABLE` (A-15).
 - **Hecho cuando:**
   - [ ] `NormalizeName` pasa a minúsculas, quita acentos, artículos iniciales y espacios repetidos (tabla de casos con nombre, incluidos "La Universidad EAFIT" y "universidad eafit").
   - [ ] Una mención que coincide por nombre normalizado, o con similitud de trigramas ≥ 0,6 dentro del mismo sujeto, se asocia a la entidad existente; en otro caso se crea una.
@@ -618,8 +618,8 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-16, FR-17, FR-18 · **Decisión:** ADR-0003, ADR-0007, docs/security-baseline.md TH-13, TH-14, TH-18
 - **Depende de:** T-016, T-019
 - **Leer antes:** docs/security-baseline.md#6-datos-personales-y-supresión · docs/architecture.md#consistencia-e-idempotencia
-- **Tocar solo:** internal/store/migrations/0008_audit.sql, internal/store/purge.go, internal/store/purge_test.go, internal/store/export.go, internal/store/audit.go, internal/httpapi/subjects.go, internal/httpapi/subjects_test.go, mnemo.go
-- **No tocar:** internal/store/migrations/0001_init.sql … 0007_entities.sql
+- **Tocar solo:** internal/store/migrations/0009_audit.sql, internal/store/purge.go, internal/store/purge_test.go, internal/store/export.go, internal/store/audit.go, internal/httpapi/subjects.go, internal/httpapi/subjects_test.go, mnemo.go
+- **No tocar:** internal/store/migrations/0001_init.sql … 0008_entities.sql
 - **Interfaces:**
   - *Produce:* `(*Scope).Purge(ctx) (mnemo.DeletionReceipt, error)` con `DeletionReceipt{SubjectRef [32]byte; Deleted map[string]int; At time.Time}`; `(*Scope).Retract(ctx, factID [16]byte, reason string) error`; `(*Scope).Export(ctx, w io.Writer) error`; rutas `DELETE /v1/subjects/{subject}`, `POST /v1/facts/{id}/retract`, `GET /v1/subjects/{subject}/export`; tabla `audit_log` con solo `INSERT` para `mnemo_app`.
 - **Hecho cuando:**

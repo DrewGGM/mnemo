@@ -82,6 +82,7 @@ func (d Deps) routes() []route {
 		{http.MethodGet, "/v1/subjects/{subject}/facts", "read", d.listFacts},
 		{http.MethodGet, "/v1/subjects/{subject}/timeline", "read", d.getTimeline},
 		{http.MethodPost, "/v1/subjects/{subject}/consolidate", "write", d.postConsolidate},
+		{http.MethodPost, "/v1/subjects/{subject}/forget", "write", d.postForget},
 		{http.MethodGet, "/v1/facts/{id}", "read", d.getFact},
 		{http.MethodGet, "/v1/jobs/{id}", "read", d.getJob},
 		{http.MethodGet, "/v1/usage", "read", d.getUsage},

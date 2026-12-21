@@ -98,21 +98,27 @@ func (c consolidation) queueSummaries(ctx context.Context, tx pgx.Tx) (int, erro
 // errPolicy is a subject policy that consolidation cannot follow.
 var errPolicy = errors.New("episode_retention_days must be a whole number of days, 1 or more")
 
+// readPolicy decodes the subject's policy into v, which keeps its values
+// for the keys the policy does not set, or all of them without a subject.
+func readPolicy(ctx context.Context, tx pgx.Tx, s store.Scope, v any) error {
+	raw, err := store.SubjectPolicy(ctx, tx, s)
+	if err != nil || raw == nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return stageFailed("the subject's policy is not valid", err)
+	}
+	return nil
+}
+
 // retentionDays returns the episode_retention_days of the subject's policy,
 // or false if the policy does not set it.
 func retentionDays(ctx context.Context, tx pgx.Tx, s store.Scope) (int, bool, error) {
-	raw, err := store.SubjectPolicy(ctx, tx, s)
-	if err != nil || raw == nil {
-		return 0, false, err
-	}
 	var p struct {
 		Days *json.Number `json:"episode_retention_days"`
 	}
-	if err := json.Unmarshal(raw, &p); err != nil {
-		return 0, false, stageFailed("the subject's policy is not valid", err)
-	}
-	if p.Days == nil {
-		return 0, false, nil
+	if err := readPolicy(ctx, tx, s, &p); err != nil || p.Days == nil {
+		return 0, false, err
 	}
 	// A century at most, a number of days that make_interval holds.
 	days, err := p.Days.Int64()

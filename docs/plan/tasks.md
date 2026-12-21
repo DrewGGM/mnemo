@@ -67,7 +67,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - [x] T-024 Ensamblado del contexto y ausencia de evidencia
 - [ ] T-025 Niveles de confianza, cuarentena y suite de envenenamiento
 - [x] T-026 Consolidación
-- [ ] T-027 Olvido por decaimiento
+- [x] T-027 Olvido por decaimiento
 - [ ] T-028 Purga, retractación y exportación
 - [ ] T-029 Servidor MCP completo y transporte HTTP
 - [ ] T-030 API pública del paquete Go con ejemplos ejecutables
@@ -606,10 +606,10 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Interfaces:**
   - *Produce:* `policy.DecayScore(s policy.FactStats, now time.Time, p policy.Policy) float64` con `FactStats{Importance float64; LastConfirmedAt time.Time; AccessCount int}` y `Policy{HalfLifeDays, Threshold float64; MinAgeDays int}`; trabajo `forget`; `(*Scope).Forget(ctx) (mnemo.JobRef, error)`; ruta `POST /v1/subjects/{subject}/forget`; actualización por lotes de `access_count` y `last_accessed_at`, desactivable con `mnemo.WithoutAccessTracking()`.
 - **Hecho cuando:**
-  - [ ] `DecayScore = importance × 0,5^(edad_días / HalfLifeDays) × (1 + ln(1 + access_count))`; propiedades: decrece con la edad, crece con los accesos, es 0 si la importancia es 0.
-  - [ ] `TestFR15_ArchivedExcludedAndRestorable`: un hecho con puntuación bajo el umbral y más antiguo que `MinAgeDays` pasa a `archived`, deja de aparecer en `recall` y vuelve a `active` cuando llega un candidato que lo confirma.
-  - [ ] Los valores por defecto son 90 días, 0,05 y 30 días, y se sustituyen por los de `subjects.policy`.
-  - [ ] Con `track_access=false`, `recall` no modifica ninguna fila (prueba que compara un volcado de `facts` antes y después).
+  - [x] `DecayScore = importance × 0,5^(edad_días / HalfLifeDays) × (1 + ln(1 + access_count))`; propiedades: decrece con la edad, crece con los accesos, es 0 si la importancia es 0.
+  - [x] `TestFR15_ArchivedExcludedAndRestorable`: un hecho con puntuación bajo el umbral y más antiguo que `MinAgeDays` pasa a `archived`, deja de aparecer en `recall` y vuelve a `active` cuando llega un candidato que lo confirma.
+  - [x] Los valores por defecto son 90 días, 0,05 y 30 días, y se sustituyen por los de `subjects.policy`.
+  - [x] Con `track_access=false`, `recall` no modifica ninguna fila (prueba que compara un volcado de `facts` antes y después).
 - **Verificar:** `go test ./internal/policy -run 'TestDecay|TestProp_Decay' -count=1 && go test -tags=integration ./internal/jobs ./... -run 'TestFR15_|TestRecall_NoWritesWithoutTracking'`
 - **Fuera de alcance:** olvido de episodios (lo cubre la retención de T-026), olvido programado.
 - **Riesgo → mitigación:** archivar lo que luego hace falta → archivar es reversible y la curva exactitud frente a umbral es la ablación A8.

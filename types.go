@@ -190,6 +190,7 @@ type recallOptions struct {
 	asOf           *time.Time
 	includeHistory bool
 	rerank         bool
+	untracked      bool
 }
 
 // Source is a list of candidates that Recall can search.
@@ -238,6 +239,14 @@ func IncludeHistory() RecallOption {
 // Degraded.
 func WithRerank() RecallOption {
 	return func(o *recallOptions) { o.rerank = true }
+}
+
+// WithoutAccessTracking makes Recall change no fact: without it, Recall
+// counts an access to each fact it returns (access_count and
+// last_accessed_at), which slows their decay (FR-15). The benchmark turns it
+// off so that its runs repeat.
+func WithoutAccessTracking() RecallOption {
+	return func(o *recallOptions) { o.untracked = true }
 }
 
 // MaxTokens caps the estimated tokens (characters / 4) of the lines of

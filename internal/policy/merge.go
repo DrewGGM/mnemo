@@ -1,6 +1,6 @@
-// Package policy holds the pure rules of the memory's upkeep, such as which
-// facts consolidation merges. It reads no clock and no database; its callers
-// pass what it needs.
+// Package policy holds the pure rules of the memory's upkeep: which facts
+// consolidation merges and which ones decay. It reads no clock and no
+// database; its callers pass what it needs.
 package policy
 
 import (

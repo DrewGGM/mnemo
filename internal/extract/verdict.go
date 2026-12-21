@@ -30,7 +30,7 @@ var verdictKinds = map[string]resolve.VerdictKind{
 	"duplicate": resolve.VerdictDuplicate, "reject": resolve.VerdictReject,
 }
 
-// Neighbour is a stored active fact that a candidate may replace or repeat.
+// Neighbour is a stored fact that a candidate may replace or repeat.
 type Neighbour struct {
 	ID        [16]byte
 	Statement string
@@ -53,7 +53,7 @@ func Verdicts(ctx context.Context, chat ChatModel, cands []Candidate, neighbours
 	for i, c := range cands {
 		verdicts[i] = resolve.Verdict{Kind: resolve.VerdictAdd}
 		ns := neighbours[i]
-		if same, ok := sameStatement(c.Statement, ns); ok {
+		if same, ok := SameStatement(c.Statement, ns); ok {
 			verdicts[i] = resolve.Verdict{Kind: resolve.VerdictDuplicate, Targets: [][16]byte{same}}
 		} else if len(ns) > 0 {
 			ask = append(ask, i)
@@ -71,7 +71,9 @@ func Verdicts(ctx context.Context, chat ChatModel, cands []Candidate, neighbours
 	return verdicts, usage, nil
 }
 
-func sameStatement(statement string, ns []Neighbour) ([16]byte, bool) {
+// SameStatement returns the first of ns whose statement says what statement
+// says, apart from case, accents, articles and final punctuation.
+func SameStatement(statement string, ns []Neighbour) ([16]byte, bool) {
 	norm := normalizeStatement(statement)
 	for _, n := range ns {
 		if normalizeStatement(n.Statement) == norm {

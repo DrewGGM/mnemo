@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DrewGGM/mnemo/internal/extract"
+	"github.com/DrewGGM/mnemo/internal/policy"
 	"github.com/DrewGGM/mnemo/internal/resolve"
 )
 
@@ -115,6 +116,31 @@ SELECT ` + factStateColumns + `, statement FROM facts
 WHERE tenant_id = $1 AND subject_id = $2 AND status = 'active' AND subject_entity_id = $3 AND embedding IS NOT NULL
 ORDER BY embedding <=> $4::vector, id
 LIMIT $5`
+
+// Decay archives a fact leaving superseded_by empty, which tells it from a
+// duplicate that consolidation archived pointing to the fact it kept.
+const decayedSQL = `
+SELECT ` + factStateColumns + `, statement FROM facts
+WHERE tenant_id = $1 AND subject_id = $2 AND status = 'archived' AND superseded_by IS NULL
+  AND subject_entity_id = $3 AND predicate = $4
+ORDER BY id`
+
+const decayStatsSQL = `
+SELECT id, importance, last_confirmed_at, access_count FROM facts
+WHERE tenant_id = $1 AND subject_id = $2 AND status = 'active'`
+
+const archiveDecayedSQL = `
+UPDATE facts SET status = 'archived'
+WHERE tenant_id = $1 AND subject_id = $2 AND id = ANY($3) AND status = 'active'`
+
+// The rows are locked in one order, without the key lock that the foreign
+// keys pointing to a fact take, and those another transaction holds are
+// skipped, so counting never waits for nor deadlocks with a job that
+// changes them: an access lost under contention is acceptable.
+const trackAccessSQL = `
+UPDATE facts SET access_count = access_count + 1, last_accessed_at = now()
+WHERE id IN (SELECT id FROM facts WHERE tenant_id = $1 AND subject_id = $2 AND id = ANY($3)
+             ORDER BY id FOR NO KEY UPDATE SKIP LOCKED)`
 
 // The key of a subject's lock is a hash of its tenant and identifier; two
 // subjects whose keys collide only wait for each other.
@@ -550,4 +576,73 @@ func inUTC(t *time.Time) *time.Time {
 	}
 	u := t.UTC()
 	return &u
+}
+
+// Decayed returns the facts of the subject that decay archived with the
+// subject entity that q.Subject names and q.Predicate, which a candidate
+// that says one again brings back (FR-15).
+func Decayed(ctx context.Context, tx pgx.Tx, s Scope, q NeighbourQuery) ([]Neighbour, error) {
+	entity, ok, err := lookupEntity(ctx, tx, s, q.Subject)
+	if err != nil || !ok {
+		return nil, err
+	}
+	found, err := queryNeighbours(ctx, tx, decayedSQL, s.TenantID, s.SubjectID, entity, q.Predicate)
+	if err != nil {
+		return nil, fmt.Errorf("decayed facts: %w", err)
+	}
+	return found, nil
+}
+
+// DecayingFact is an active fact with what its decay depends on.
+type DecayingFact struct {
+	ID [16]byte
+	policy.FactStats
+}
+
+// DecayStats returns the active facts of the subject with their decay
+// stats, and the time of the database clock to compute their decay at.
+func DecayStats(ctx context.Context, tx pgx.Tx, s Scope) (now time.Time, facts []DecayingFact, err error) {
+	if err := tx.QueryRow(ctx, "SELECT now()").Scan(&now); err != nil {
+		return now, nil, fmt.Errorf("decay stats: %w", err)
+	}
+	rows, err := tx.Query(ctx, decayStatsSQL, s.TenantID, s.SubjectID)
+	if err != nil {
+		return now, nil, fmt.Errorf("decay stats: %w", err)
+	}
+	facts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (DecayingFact, error) {
+		var f DecayingFact
+		err := row.Scan(&f.ID, &f.Importance, &f.LastConfirmedAt, &f.AccessCount)
+		return f, err
+	})
+	if err != nil {
+		return now, nil, fmt.Errorf("decay stats: %w", err)
+	}
+	return now, facts, nil
+}
+
+// ArchiveDecayed archives the active facts ids of the subject (FR-15). Every
+// one must still be active, or it fails with ErrStaleFacts; the caller holds
+// LockSubject.
+func ArchiveDecayed(ctx context.Context, tx pgx.Tx, s Scope, ids [][16]byte) error {
+	tag, err := tx.Exec(ctx, archiveDecayedSQL, s.TenantID, s.SubjectID, ids)
+	if err == nil && tag.RowsAffected() != int64(len(ids)) {
+		err = ErrStaleFacts
+	}
+	if err != nil {
+		return fmt.Errorf("archive decayed facts: %w", err)
+	}
+	return nil
+}
+
+// TrackAccess counts one access to each of the facts ids of the subject,
+// in one statement, and dates it now.
+func TrackAccess(ctx context.Context, pool *pgxpool.Pool, s Scope, ids [][16]byte) error {
+	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, trackAccessSQL, s.TenantID, s.SubjectID, ids)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("track access: %w", err)
+	}
+	return nil
 }

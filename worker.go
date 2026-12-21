@@ -45,7 +45,7 @@ type Job struct {
 // after 30 days, except failed extract jobs, idempotency keys after 24 hours
 // and usage events after 180 days.
 func (m *Memory) RunWorker(ctx context.Context) error {
-	handlers := map[string]jobs.Handler{"embed": m.embedJob}
+	handlers := map[string]jobs.Handler{"embed": m.embedJob, "forget": jobs.Forget()}
 	if m.chat != nil {
 		handlers["extract"], handlers["consolidate"] = m.extractJob, m.consolidateJob
 	}

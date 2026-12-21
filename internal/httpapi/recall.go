@@ -18,6 +18,8 @@ type recallRequest struct {
 	AsOf           *time.Time `json:"as_of"`
 	IncludeHistory bool       `json:"include_history"`
 	Rerank         bool       `json:"rerank"`
+	// TrackAccess is nil when the field is absent, which tracks the access.
+	TrackAccess *bool `json:"track_access"`
 }
 
 type recallResponse struct {
@@ -115,6 +117,9 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Rerank {
 		opts = append(opts, mnemo.WithRerank())
+	}
+	if req.TrackAccess != nil && !*req.TrackAccess {
+		opts = append(opts, mnemo.WithoutAccessTracking())
 	}
 	res, err := scope.Recall(r.Context(), req.Query, opts...)
 	if err != nil {

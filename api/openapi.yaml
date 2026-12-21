@@ -187,7 +187,6 @@
     },
     "/v1/subjects/{subject}/forget": {
       "post": {
-        "x-mnemo-task": "T-027",
         "summary": "Queue the decay pass of a subject; one job per subject and UTC day",
         "x-mnemo-scope": "write",
         "parameters": [{"$ref": "#/components/parameters/Subject"}],
@@ -195,6 +194,7 @@
           "202": {"description": "Queued, or the job of the day", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/JobRef"}}}},
           "401": {"$ref": "#/components/responses/Unauthenticated"},
           "403": {"$ref": "#/components/responses/Forbidden"},
+          "422": {"$ref": "#/components/responses/ValidationFailed"},
           "429": {"$ref": "#/components/responses/RateLimited"},
           "500": {"$ref": "#/components/responses/Internal"},
           "503": {"$ref": "#/components/responses/Unavailable"}
@@ -354,7 +354,7 @@
           "include_history": {"type": "boolean", "default": false, "description": "Also returns superseded facts; with as_of, those whose validity ended by then"},
           "rerank": {"type": "boolean", "default": false, "description": "Sends the first 50 fused facts and the first 50 fused episodes to the reranker and returns those only, ordered by its scores; without a reranker, or if it fails or takes more than 1.5 s, keeps the fused order and reports rerank in degraded"},
           "include_untrusted": {"type": "boolean", "default": false, "x-mnemo-task": "T-025"},
-          "track_access": {"type": "boolean", "default": true, "x-mnemo-task": "T-027"}
+          "track_access": {"type": "boolean", "default": true, "description": "Count an access to each fact returned, which slows its decay; false changes no fact"}
         }
       },
       "FactSource": {

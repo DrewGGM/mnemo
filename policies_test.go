@@ -6,10 +6,13 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DrewGGM/mnemo"
+	"github.com/DrewGGM/mnemo/internal/store/storetest"
 )
 
 // After its session is summarized, a fact still recalls the message it came
@@ -125,5 +128,141 @@ func TestUsage_QuotaCountsSummaries(t *testing.T) {
 		mnemo.WithSession("s-2"))
 	if err != nil || !res.ExtractionPostponed {
 		t.Errorf("Remember after the summary = %+v, %v; want its extraction postponed: the summary spent the quota", res, err)
+	}
+}
+
+// factsDump is every row of facts of the tenant, as text.
+func factsDump(t *testing.T, adminURL string, tenant [16]byte) string {
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), adminURL)
+	if err != nil {
+		t.Fatalf("connect as mnemo_admin: %v", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	var dump string
+	if err := conn.QueryRow(t.Context(), `SELECT coalesce(string_agg(f::text, E'\n' ORDER BY f.id), '') FROM facts f WHERE tenant_id = $1`,
+		tenant).Scan(&dump); err != nil {
+		t.Fatalf("dump facts: %v", err)
+	}
+	return dump
+}
+
+func TestRecall_NoWritesWithoutTracking(t *testing.T) {
+	outcomes := make(jobOutcomes, 8)
+	m := openMetered(t, 0, outcomes)
+	s := m.mem.Scope(m.tenant, newSubject(t))
+	if _, err := rememberSession(t, s); err != nil {
+		t.Fatalf("Remember: %v", err)
+	}
+	<-outcomes
+	before := factsDump(t, m.adminURL, m.tenant)
+	res, err := s.Recall(t.Context(), "Medellin", mnemo.WithoutAccessTracking())
+	if err != nil || len(res.Facts) == 0 {
+		t.Fatalf("Recall = %d facts, %v; want the fact", len(res.Facts), err)
+	}
+	if after := factsDump(t, m.adminURL, m.tenant); after != before {
+		t.Errorf("facts changed by a recall without tracking:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+func TestRecall_TracksAccess(t *testing.T) {
+	outcomes := make(jobOutcomes, 8)
+	m := openMetered(t, 0, outcomes)
+	s := m.mem.Scope(m.tenant, newSubject(t))
+	if _, err := rememberSession(t, s); err != nil {
+		t.Fatalf("Remember: %v", err)
+	}
+	<-outcomes
+	for range 2 {
+		if res, err := s.Recall(t.Context(), "Medellin"); err != nil || len(res.Facts) != 1 {
+			t.Fatalf("Recall = %d facts, %v; want the fact", len(res.Facts), err)
+		}
+	}
+	n := countAsAdmin(t, m.adminURL, `SELECT count(*) FROM facts WHERE tenant_id = $1 AND access_count = 2 AND last_accessed_at IS NOT NULL`, m.tenant)
+	if n != 1 {
+		t.Errorf("%d facts with two accesses dated, want 1", n)
+	}
+}
+
+func TestForget_RejectsInvalidSubject(t *testing.T) {
+	_, err := openMemory(t).Scope(devTenant, "").Forget(t.Context())
+	if !errors.Is(err, mnemo.ErrInvalidInput) {
+		t.Errorf("Forget with an empty subject: %v, want ErrInvalidInput", err)
+	}
+}
+
+// Forget runs without a ChatModel: a decay pass calls no model.
+func TestFR15_ForgetRunsWithoutChat(t *testing.T) {
+	outcomes := make(jobOutcomes, 8)
+	appURL, adminURL := storetest.IsolatedDB(t)
+	pool, err := pgxpool.New(t.Context(), appURL)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	mem, err := mnemo.Open(t.Context(), pool, mnemo.Config{Embedder: mnemo.FakeEmbedder(1024), Observer: outcomes})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = mem.RunWorker(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+	tenant := storetest.TenantIn(t, adminURL)
+	ref, err := mem.Scope(tenant, newSubject(t)).Forget(t.Context())
+	if err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if outcome := <-outcomes; outcome != "done" {
+		t.Fatalf("forget job: %s, want done", outcome)
+	}
+	job, err := mem.Job(t.Context(), mnemo.Principal{TenantID: tenant}, ref.ID)
+	if err != nil || job.Kind != "forget" || string(job.Result) != `{"archived": 0}` {
+		t.Errorf("job = %+v, %v; want a done forget job that archived nothing", job, err)
+	}
+}
+
+func TestFR15_RecallSkipsArchivedUntilSaidAgain(t *testing.T) {
+	outcomes := make(jobOutcomes, 8)
+	m := openMetered(t, 0, outcomes)
+	s := m.mem.Scope(m.tenant, newSubject(t))
+	if _, err := rememberSession(t, s); err != nil {
+		t.Fatalf("Remember: %v", err)
+	}
+	<-outcomes
+	first, err := s.Recall(t.Context(), "Medellin", mnemo.WithoutAccessTracking())
+	if err != nil || len(first.Facts) != 1 {
+		t.Fatalf("Recall = %d facts, %v; want the fact", len(first.Facts), err)
+	}
+	conn, err := pgx.Connect(t.Context(), m.adminURL)
+	if err != nil {
+		t.Fatalf("connect as mnemo_admin: %v", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(t.Context(), `UPDATE facts SET last_confirmed_at = now() - interval '300 days' WHERE tenant_id = $1`, m.tenant); err != nil {
+		t.Fatalf("age the fact: %v", err)
+	}
+	if _, err := s.Forget(t.Context()); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if outcome := <-outcomes; outcome != "done" {
+		t.Fatalf("forget job: %s, want done", outcome)
+	}
+	if res, err := s.Recall(t.Context(), "Medellin", mnemo.WithoutAccessTracking()); err != nil || len(res.Facts) != 0 {
+		t.Fatalf("Recall after forgetting = %+v, %v; want no fact", res.Facts, err)
+	}
+	if _, err := s.Remember(t.Context(), []mnemo.Message{{Role: "user", Content: "I live in Medellin", OccurredAt: secondAt}},
+		mnemo.WithSession("s-2"), mnemo.WaitForExtraction(time.Minute)); err != nil {
+		t.Fatalf("Remember again: %v", err)
+	}
+	res, err := s.Recall(t.Context(), "Medellin", mnemo.WithoutAccessTracking())
+	if err != nil || len(res.Facts) != 1 || res.Facts[0].ID != first.Facts[0].ID || res.Facts[0].Status != "active" {
+		t.Errorf("Recall after saying it again = %+v, %v; want the same fact, active", res.Facts, err)
 	}
 }

@@ -17,6 +17,12 @@ func (d Deps) postConsolidate(w http.ResponseWriter, r *http.Request) {
 	d.queuePolicy(w, r, (*mnemo.Scope).Consolidate)
 }
 
+// postForget answers POST /v1/subjects/{subject}/forget with the subject's
+// decay job of the day.
+func (d Deps) postForget(w http.ResponseWriter, r *http.Request) {
+	d.queuePolicy(w, r, (*mnemo.Scope).Forget)
+}
+
 // queuePolicy queues the subject's job with queue and answers 202 with it.
 func (d Deps) queuePolicy(w http.ResponseWriter, r *http.Request, queue func(*mnemo.Scope, context.Context) (mnemo.JobRef, error)) {
 	scope := d.scopeFor(w, r, r.PathValue("subject"))

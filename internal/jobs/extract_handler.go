@@ -36,8 +36,9 @@ type Embed func(ctx context.Context, texts []string) ([][]float32, error)
 // of the subject at a time. If the neighbours changed since the verdict, as
 // when another process's job superseded one or stored a new one, the job
 // goes back to the queue without spending its attempt and runs again on the
-// new state; within a process, Worker runs one extraction of a subject at a
-// time, so that only happens between processes.
+// new state. Within a process, Worker runs one extraction of a subject at a
+// time, so the neighbours change under a job only by another process's
+// extraction or by a consolidate or forget job that archives one.
 func Extract(pool *pgxpool.Pool, chat extract.ChatModel, embed Embed) Handler {
 	return func(ctx context.Context, job store.Job) (Commit, error) {
 		batch, err := readBatch(job)
@@ -104,7 +105,12 @@ func (r resolution) commit(ctx context.Context, tx pgx.Tx) (any, error) {
 	inserted := 0
 	for i, f := range r.facts {
 		c := resolve.Candidate{ID: r.ids[i], Trust: resolve.Trust(f.Trust), ValidFrom: f.ValidFrom, ValidTo: f.ValidTo}
-		planned, err := plan(c, current, r.verdicts[i], now)
+		var v resolve.Verdict
+		v, current, err = revive(ctx, tx, r.scope, f, r.verdicts[i], current)
+		if err != nil {
+			return nil, err
+		}
+		planned, err := plan(c, current, v, now)
 		if err != nil {
 			return nil, err
 		}
@@ -121,6 +127,30 @@ func (r resolution) commit(ctx context.Context, tx pgx.Tx) (any, error) {
 		return nil, err
 	}
 	return map[string]int{"facts": inserted}, nil
+}
+
+// revive turns the add verdict of a candidate that says again a fact that
+// decay archived into a duplicate of it, which brings it back (FR-15), and
+// adds the fact to current. A candidate that replaces or repeats an active
+// fact leaves the archived one as it is, and so does any other verdict:
+// the verdict's model never sees archived facts.
+func revive(ctx context.Context, tx pgx.Tx, s store.Scope, f store.NewFact, v resolve.Verdict, current []resolve.Fact) (resolve.Verdict, []resolve.Fact, error) {
+	if v.Kind != resolve.VerdictAdd {
+		return v, current, nil
+	}
+	decayed, err := store.Decayed(ctx, tx, s, store.NeighbourQuery{Subject: f.Subject, Predicate: f.Predicate})
+	if err != nil {
+		return v, current, err
+	}
+	same, ok := extract.SameStatement(f.Statement, forVerdict(decayed))
+	if !ok {
+		return v, current, nil
+	}
+	if !slices.ContainsFunc(current, func(c resolve.Fact) bool { return c.ID == same }) {
+		i := slices.IndexFunc(decayed, func(n store.Neighbour) bool { return n.ID == same })
+		current = append(current, decayed[i].Fact)
+	}
+	return resolve.Verdict{Kind: resolve.VerdictDuplicate, Targets: [][16]byte{same}}, current, nil
 }
 
 // plan is resolve.Plan, except for a verdict that Plan refuses
@@ -204,9 +234,15 @@ func neighbourFacts(neighbours map[int][]store.Neighbour) map[[16]byte]resolve.F
 func forVerdicts(neighbours map[int][]store.Neighbour) map[int][]extract.Neighbour {
 	out := make(map[int][]extract.Neighbour, len(neighbours))
 	for i, ns := range neighbours {
-		for _, n := range ns {
-			out[i] = append(out[i], extract.Neighbour{ID: n.ID, Statement: n.Statement, ValidFrom: n.ValidFrom, ValidTo: n.ValidTo})
-		}
+		out[i] = forVerdict(ns)
+	}
+	return out
+}
+
+func forVerdict(ns []store.Neighbour) []extract.Neighbour {
+	var out []extract.Neighbour
+	for _, n := range ns {
+		out = append(out, extract.Neighbour{ID: n.ID, Statement: n.Statement, ValidFrom: n.ValidFrom, ValidTo: n.ValidTo})
 	}
 	return out
 }

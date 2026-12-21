@@ -291,7 +291,28 @@ func (s *Scope) Recall(ctx context.Context, query string, opts ...RecallOption) 
 		s.m.charge(ctx, call{scope: s.scope, op: "recall"}, rr.usage, rr.took, rr.err)
 	}
 	s.m.observeRecall(res.Timings, rr.called, res.Degraded)
+	if !o.untracked {
+		s.trackAccess(ctx, res.Facts)
+	}
 	return res, nil
+}
+
+// trackAccess counts an access to each of facts in one statement, after the
+// recall is answered and timed. A failure is logged, not returned: the
+// recall's result is good.
+func (s *Scope) trackAccess(ctx context.Context, facts []Fact) {
+	if len(facts) == 0 {
+		return
+	}
+	ids := make([][16]byte, len(facts))
+	for i, f := range facts {
+		ids[i] = f.ID
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageTimeout)
+	defer cancel()
+	if err := store.TrackAccess(ctx, s.m.pool, s.scope, ids); err != nil {
+		s.m.logger.Warn("track the access to recalled facts", "error", err)
+	}
 }
 
 // reranking is how the reranker of a recall went.

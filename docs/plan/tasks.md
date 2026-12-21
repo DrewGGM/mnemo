@@ -60,7 +60,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - [x] T-017 Entidades y aristas del grafo
 - [x] T-018 Núcleo puro de resolución de conflictos
 - [x] T-019 Resolución integrada: veredicto del modelo y transacción
-- [ ] T-020 Consulta con fecha de referencia y línea de tiempo
+- [x] T-020 Consulta con fecha de referencia y línea de tiempo
 - [ ] T-021 Fuente léxica y fusión por rango recíproco
 - [ ] T-022 Fuente de grafo
 - [ ] T-023 Reranker con degradación
@@ -481,10 +481,10 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Interfaces:**
   - *Produce:* `retrieve.FilterAsOf(facts []retrieve.Fact, asOf time.Time, includeHistory bool) []retrieve.Fact`; opciones `mnemo.AsOf(t)` e `mnemo.IncludeHistory()`; `(*Scope).Timeline(ctx, entity string) ([]mnemo.Fact, error)`; `(*Scope).Facts(ctx, mnemo.FactFilter) (mnemo.FactPage, error)`; rutas `GET /v1/subjects/{subject}/timeline`, `GET /v1/subjects/{subject}/facts`, `GET /v1/facts/{id}`.
 - **Hecho cuando:**
-  - [ ] Propiedad: un hecho pasa `FilterAsOf` si y solo si `valid_from ≤ asOf < valid_to`, tratando `valid_from` nulo como menos infinito y `valid_to` nulo como más infinito.
-  - [ ] `TestFR8_AsOfReturnsFactValidThen`: con el estado Bogotá → Medellín, `as_of` 2026-05-01 devuelve primero Bogotá; sin `as_of`, Medellín.
-  - [ ] `timeline` devuelve la cadena de hechos de la entidad ordenada por `valid_from`, incluidos los sustituidos, con sus intervalos.
-  - [ ] El listado de hechos pagina por cursor con máximo de 200 y filtra por `status`, `entity` y `as_of`.
+  - [x] Propiedad: un hecho pasa `FilterAsOf` si y solo si `valid_from ≤ asOf < valid_to`, tratando `valid_from` nulo como menos infinito y `valid_to` nulo como más infinito.
+  - [x] `TestFR8_AsOfReturnsFactValidThen`: con el estado Bogotá → Medellín, `as_of` 2026-05-01 devuelve primero Bogotá; sin `as_of`, Medellín.
+  - [x] `timeline` devuelve la cadena de hechos de la entidad ordenada por `valid_from`, incluidos los sustituidos, con sus intervalos.
+  - [x] El listado de hechos pagina por cursor con máximo de 200 y filtra por `status`, `entity` y `as_of`.
 - **Verificar:** `go test ./internal/retrieve -run 'TestAsOf|TestProp_AsOf' && go test -tags=integration ./... -run 'TestFR8_|TestTimeline_|TestFactsPage_'`
 - **Fuera de alcance:** consultas por tiempo de sistema (`recorded_at`) → docs/open-questions.md Q-12.
 - **Riesgo → mitigación:** zonas horarias → todo se guarda y compara en UTC; las entradas sin zona se rechazan con 422.

@@ -76,8 +76,7 @@
     },
     "/v1/subjects/{subject}/facts": {
       "get": {
-        "x-mnemo-task": "T-020",
-        "summary": "List the facts of a subject, paginated by cursor",
+        "summary": "List the facts of a subject, paginated by cursor, in identifier order; every status unless status names one",
         "x-mnemo-scope": "read",
         "parameters": [
           {"$ref": "#/components/parameters/Subject"},
@@ -100,8 +99,7 @@
     },
     "/v1/subjects/{subject}/timeline": {
       "get": {
-        "x-mnemo-task": "T-020",
-        "summary": "The chain of facts of an entity ordered by validity, superseded ones included",
+        "summary": "The active and superseded facts whose subject is the entity, ordered by the start of their validity; empty for a name the subject has no entity for",
         "x-mnemo-scope": "read",
         "parameters": [
           {"$ref": "#/components/parameters/Subject"},
@@ -124,7 +122,7 @@
         "x-mnemo-scope": "read",
         "parameters": [{"$ref": "#/components/parameters/FactID"}],
         "responses": {
-          "200": {"description": "The fact", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Fact"}, {"type": "object", "properties": {"chain": {"type": "array", "items": {"$ref": "#/components/schemas/Fact"}, "description": "The other facts of its chain", "x-mnemo-task": "T-020"}}}]}}}},
+          "200": {"description": "The fact", "content": {"application/json": {"schema": {"allOf": [{"$ref": "#/components/schemas/Fact"}, {"type": "object", "properties": {"chain": {"type": "array", "items": {"$ref": "#/components/schemas/Fact"}, "description": "The other facts of its chain, ordered by validity"}}}]}}}},
           "401": {"$ref": "#/components/responses/Unauthenticated"},
           "403": {"$ref": "#/components/responses/Forbidden"},
           "404": {"$ref": "#/components/responses/NotFound"},
@@ -352,8 +350,8 @@
           "query": {"type": "string", "minLength": 1, "description": "At most 32768 bytes"},
           "max_tokens": {"type": "integer", "minimum": 1, "maximum": 16000, "default": 1500},
           "sources": {"type": "array", "minItems": 1, "items": {"$ref": "#/components/schemas/Source"}, "description": "Every source if omitted; facts.fts, facts.graph and episodes.fts arrive with T-021 and T-022"},
-          "as_of": {"type": "string", "format": "date-time", "x-mnemo-task": "T-020"},
-          "include_history": {"type": "boolean", "default": false, "x-mnemo-task": "T-020"},
+          "as_of": {"type": "string", "format": "date-time", "description": "Returns the facts valid at this instant, superseded ones included, instead of the active ones; it must carry a time zone"},
+          "include_history": {"type": "boolean", "default": false, "description": "Also returns superseded facts; with as_of, those whose validity ended by then"},
           "rerank": {"type": "boolean", "default": false, "x-mnemo-task": "T-023"},
           "include_untrusted": {"type": "boolean", "default": false, "x-mnemo-task": "T-025"},
           "track_access": {"type": "boolean", "default": true, "x-mnemo-task": "T-027"}

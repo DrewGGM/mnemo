@@ -85,7 +85,7 @@ var snapshot = FactSource{SessionID: "s-1", Seq: 1, OccurredAt: time.Date(2026, 
 // only source.
 func onlySource(t *testing.T, pool *pgxpool.Pool, s Scope) (FoundFact, FactSource) {
 	t.Helper()
-	found, err := SearchFactsByVector(t.Context(), pool, s, unitVector(0), 40)
+	found, err := SearchFactsByVector(t.Context(), pool, s, unitVector(0), 40, false)
 	if err != nil {
 		t.Fatalf("SearchFactsByVector: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestFacts_InsertRejectsSourceOfAnotherSubject(t *testing.T) {
 	if _, err := tryInsertFacts(t, pool, s, []NewFact{newFact("The user lives in Medellin", foreign)}); err == nil {
 		t.Fatal("inserting a fact with an episode of another subject succeeded, want an error")
 	}
-	found, err := SearchFactsByVector(t.Context(), pool, s, unitVector(0), 40)
+	found, err := SearchFactsByVector(t.Context(), pool, s, unitVector(0), 40, false)
 	if err != nil {
 		t.Fatalf("SearchFactsByVector: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestFacts_SearchByVectorNearestFirst(t *testing.T) {
 	far.Embedding = unitVector(1)
 	insertFacts(t, pool, s, far, near)
 
-	found, err := SearchFactsByVector(t.Context(), pool, s, unitVector(0), 40)
+	found, err := SearchFactsByVector(t.Context(), pool, s, unitVector(0), 40, false)
 	if err != nil {
 		t.Fatalf("SearchFactsByVector: %v", err)
 	}

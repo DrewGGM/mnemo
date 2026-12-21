@@ -65,6 +65,9 @@ type FoundFact struct {
 	Trust     string
 	Score     float64
 	Sources   []FactSource
+	// Chain is the other facts of its chain, ordered by validity; only
+	// FactByID fills it.
+	Chain []FoundFact
 }
 
 const windowBatchSQL = `
@@ -124,16 +127,46 @@ INSERT INTO fact_sources (tenant_id, fact_id, episode_id, session_id, seq, occur
 SELECT tenant_id, $2, id, session_id, seq, occurred_at, role FROM episodes
 WHERE tenant_id = $1 AND subject_id = $3 AND id = ANY($4)`
 
+// foundFactColumns are the columns that scanFoundFact reads, in its order.
+const foundFactColumns = `id, statement, predicate, valid_from, valid_to, status, trust`
+
+// byValidity orders a chain or a timeline: the earliest valid_from first, an
+// open start before any date.
+const byValidity = `ORDER BY valid_from NULLS FIRST, recorded_at, id`
+
 const searchFactsSQL = `
-SELECT id, statement, predicate, valid_from, valid_to, status, trust, 1 - (embedding <=> $3::vector) AS score
+SELECT ` + foundFactColumns + `, 1 - (embedding <=> $3::vector) AS score
 FROM facts
-WHERE tenant_id = $1 AND subject_id = $2 AND status = 'active' AND embedding IS NOT NULL
+WHERE tenant_id = $1 AND subject_id = $2 AND embedding IS NOT NULL
+  AND (status = 'active' OR ($5 AND status = 'superseded'))
 ORDER BY embedding <=> $3::vector, id
 LIMIT $4`
 
 const factByIDSQL = `
-SELECT id, statement, predicate, valid_from, valid_to, status, trust FROM facts
+SELECT ` + foundFactColumns + ` FROM facts
 WHERE tenant_id = $1 AND id = $2 AND ($3::text IS NULL OR subject_id = $3)`
+
+// A chain never spans subjects: resolve.Plan gives a new fact the chain of a
+// neighbour, and FindNeighbours looks within the subject.
+const chainSQL = `
+SELECT ` + foundFactColumns + ` FROM facts
+WHERE tenant_id = $1 AND id <> $2 AND chain_id = (SELECT chain_id FROM facts WHERE tenant_id = $1 AND id = $2)
+` + byValidity
+
+const timelineSQL = `
+SELECT ` + foundFactColumns + ` FROM facts
+WHERE tenant_id = $1 AND subject_id = $2 AND subject_entity_id = $3 AND status IN ('active', 'superseded')
+` + byValidity
+
+const listFactsSQL = `
+SELECT ` + foundFactColumns + ` FROM facts
+WHERE tenant_id = $1 AND subject_id = $2
+  AND ($3::text IS NULL OR status = $3)
+  AND ($4::uuid IS NULL OR subject_entity_id = $4)
+  AND ($5::uuid IS NULL OR id > $5)
+  AND ($7::timestamptz IS NULL OR ((valid_from IS NULL OR valid_from <= $7) AND (valid_to IS NULL OR valid_to > $7)))
+ORDER BY id
+LIMIT $6`
 
 const factSourcesSQL = `
 SELECT fact_id, episode_id, session_id, seq, occurred_at, role FROM fact_sources
@@ -293,12 +326,12 @@ const neighboursByVector = 5
 // first, and then the neighboursByVector nearest to q.Embedding among the
 // rest. A name that matches no entity has no neighbours.
 func FindNeighbours(ctx context.Context, tx pgx.Tx, s Scope, q NeighbourQuery, limit int) ([]Neighbour, error) {
-	entity, err := matchEntity(ctx, tx, s, extract.NormalizeName(q.Subject))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
+	entity, ok, err := lookupEntity(ctx, tx, s, q.Subject)
 	if err != nil {
 		return nil, fmt.Errorf("find neighbours: %w", err)
+	}
+	if !ok {
+		return nil, nil
 	}
 	found, err := queryNeighbours(ctx, tx, neighboursByPredicateSQL, s.TenantID, s.SubjectID, entity, q.Predicate, limit)
 	if err != nil {
@@ -372,19 +405,20 @@ func factEntities(f NewFact, entities map[string][16]byte) (subject [16]byte, ob
 	return subject, &id, nil
 }
 
-// SearchFactsByVector returns up to limit active facts of the subject
-// ordered by cosine distance to query, nearest first, with ties broken by
-// identifier, each with its sources.
-func SearchFactsByVector(ctx context.Context, pool *pgxpool.Pool, s Scope, query []float32, limit int) ([]FoundFact, error) {
+// SearchFactsByVector returns up to limit active facts of the subject, and
+// with history also its superseded ones, ordered by cosine distance to
+// query, nearest first, with ties broken by identifier, each with its
+// sources.
+func SearchFactsByVector(ctx context.Context, pool *pgxpool.Pool, s Scope, query []float32, limit int, history bool) ([]FoundFact, error) {
 	var found []FoundFact
 	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, searchFactsSQL, s.TenantID, s.SubjectID, vectorLiteral(query), limit)
+		rows, err := tx.Query(ctx, searchFactsSQL, s.TenantID, s.SubjectID, vectorLiteral(query), limit, history)
 		if err != nil {
 			return err
 		}
 		found, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (FoundFact, error) {
 			var f FoundFact
-			err := row.Scan(&f.ID, &f.Statement, &f.Predicate, &f.ValidFrom, &f.ValidTo, &f.Status, &f.Trust, &f.Score)
+			err := scanFoundFact(row, &f, &f.Score)
 			return f, err
 		})
 		if err != nil || len(found) == 0 {
@@ -398,25 +432,20 @@ func SearchFactsByVector(ctx context.Context, pool *pgxpool.Pool, s Scope, query
 	return found, nil
 }
 
-// FactByID returns the fact id of tenantID with its sources, if it exists
-// and, with subjectID set, belongs to that subject. Its Score is zero.
+// FactByID returns the fact id of tenantID with its sources and its chain,
+// if it exists and, with subjectID set, belongs to that subject. Its Score
+// is zero.
 func FactByID(ctx context.Context, pool *pgxpool.Pool, tenantID [16]byte, subjectID *string, id [16]byte) (FoundFact, bool, error) {
 	s := Scope{TenantID: tenantID}
 	var found []FoundFact
 	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, factByIDSQL, tenantID, id, subjectID)
-		if err != nil {
-			return err
-		}
-		found, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (FoundFact, error) {
-			var f FoundFact
-			err := row.Scan(&f.ID, &f.Statement, &f.Predicate, &f.ValidFrom, &f.ValidTo, &f.Status, &f.Trust)
-			return f, err
-		})
+		var err error
+		found, err = queryFacts(ctx, tx, s, factByIDSQL, tenantID, id, subjectID)
 		if err != nil || len(found) == 0 {
 			return err
 		}
-		return attachSources(ctx, tx, s, found)
+		found[0].Chain, err = queryFacts(ctx, tx, s, chainSQL, tenantID, id)
+		return err
 	})
 	if err != nil {
 		return FoundFact{}, false, fmt.Errorf("fact by id: %w", err)
@@ -425,6 +454,99 @@ func FactByID(ctx context.Context, pool *pgxpool.Pool, tenantID [16]byte, subjec
 		return FoundFact{}, false, nil
 	}
 	return found[0], true, nil
+}
+
+// Timeline returns the active and superseded facts of the subject whose
+// subject entity is the one entity names, with their sources, ordered by
+// validity. A name that matches no entity has none.
+func Timeline(ctx context.Context, pool *pgxpool.Pool, s Scope, entity string) ([]FoundFact, error) {
+	var found []FoundFact
+	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
+		id, ok, err := lookupEntity(ctx, tx, s, entity)
+		if err != nil || !ok {
+			return err
+		}
+		found, err = queryFacts(ctx, tx, s, timelineSQL, s.TenantID, s.SubjectID, id)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("timeline: %w", err)
+	}
+	return found, nil
+}
+
+// FactQuery selects the facts that ListFacts returns. The zero value of a
+// field does not filter.
+type FactQuery struct {
+	Status string
+	// Entity is the name of the subject entity of the facts.
+	Entity string
+	// After is the identifier the facts come after.
+	After *[16]byte
+	// AsOf keeps the facts valid at that instant, with the rule of
+	// retrieve.FilterAsOf; it filters in the query so that a page is one
+	// query however few facts are valid then.
+	AsOf  *time.Time
+	Limit int
+}
+
+// ListFacts returns up to q.Limit facts of the subject that q selects, with
+// their sources, in identifier order.
+func ListFacts(ctx context.Context, pool *pgxpool.Pool, s Scope, q FactQuery) ([]FoundFact, error) {
+	var found []FoundFact
+	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
+		var entity *[16]byte
+		if q.Entity != "" {
+			id, ok, err := lookupEntity(ctx, tx, s, q.Entity)
+			if err != nil || !ok {
+				return err
+			}
+			entity = &id
+		}
+		var status *string
+		if q.Status != "" {
+			status = &q.Status
+		}
+		var err error
+		found, err = queryFacts(ctx, tx, s, listFactsSQL, s.TenantID, s.SubjectID, status, entity, q.After, q.Limit, q.AsOf)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list facts: %w", err)
+	}
+	return found, nil
+}
+
+// lookupEntity finds, without creating it, the entity of the subject that
+// the mention name refers to.
+func lookupEntity(ctx context.Context, tx pgx.Tx, s Scope, name string) ([16]byte, bool, error) {
+	id, err := matchEntity(ctx, tx, s, extract.NormalizeName(name))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return id, false, nil
+	}
+	return id, err == nil, err
+}
+
+// queryFacts runs sql, which selects foundFactColumns, and returns its facts
+// with their sources.
+func queryFacts(ctx context.Context, tx pgx.Tx, s Scope, sql string, args ...any) ([]FoundFact, error) {
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (FoundFact, error) {
+		var f FoundFact
+		err := scanFoundFact(row, &f)
+		return f, err
+	})
+	if err != nil || len(found) == 0 {
+		return found, err
+	}
+	return found, attachSources(ctx, tx, s, found)
+}
+
+func scanFoundFact(row pgx.CollectableRow, f *FoundFact, more ...any) error {
+	return row.Scan(append([]any{&f.ID, &f.Statement, &f.Predicate, &f.ValidFrom, &f.ValidTo, &f.Status, &f.Trust}, more...)...)
 }
 
 func attachSources(ctx context.Context, tx pgx.Tx, s Scope, found []FoundFact) error {

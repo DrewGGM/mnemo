@@ -22,8 +22,6 @@ import (
 // pendingRoutes are in api/openapi.yaml and not served yet, each with the
 // task that serves it. The list is empty when M3 closes (T-031).
 var pendingRoutes = map[string]string{
-	"GET /v1/subjects/{subject}/facts":        "T-020",
-	"GET /v1/subjects/{subject}/timeline":     "T-020",
 	"POST /v1/facts/{id}/retract":             "T-028",
 	"POST /v1/facts/{id}/release":             "T-025",
 	"POST /v1/subjects/{subject}/consolidate": "T-026",
@@ -264,8 +262,8 @@ func TestValidate_OccurredAtBoundaryIs24hAhead(t *testing.T) {
 }
 
 func TestValidate_UnknownFieldIsNamedAndCut(t *testing.T) {
-	rec := call(t, postRecall, `{"subject":"s","query":"x","as_of":"2026-05-01T00:00:00Z"}`)
-	if !strings.Contains(rec.Body.String(), `\"as_of\"`) {
+	rec := call(t, postRecall, `{"subject":"s","query":"x","valid_at":"2026-05-01T00:00:00Z"}`)
+	if !strings.Contains(rec.Body.String(), `\"valid_at\"`) {
 		t.Errorf("the message does not name the unknown field: %s", rec.Body)
 	}
 	wantError(t, rec, http.StatusUnprocessableEntity, "VALIDATION_FAILED")

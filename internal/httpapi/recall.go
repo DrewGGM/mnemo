@@ -14,6 +14,9 @@ type recallRequest struct {
 	MaxTokens *int `json:"max_tokens"`
 	// Sources is nil when the field is absent, which searches every source.
 	Sources []string `json:"sources"`
+	// AsOf is nil when the field is absent, which returns the active facts.
+	AsOf           *time.Time `json:"as_of"`
+	IncludeHistory bool       `json:"include_history"`
 }
 
 type recallResponse struct {
@@ -95,6 +98,12 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 			sources[i] = mnemo.Source(s)
 		}
 		opts = append(opts, mnemo.Sources(sources...))
+	}
+	if req.AsOf != nil {
+		opts = append(opts, mnemo.AsOf(*req.AsOf))
+	}
+	if req.IncludeHistory {
+		opts = append(opts, mnemo.IncludeHistory())
 	}
 	res, err := scope.Recall(r.Context(), req.Query, opts...)
 	if err != nil {

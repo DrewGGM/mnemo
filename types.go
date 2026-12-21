@@ -47,7 +47,7 @@ type Episode struct {
 	Score float64
 }
 
-// Fact is a stored fact returned by Recall.
+// Fact is a stored fact.
 type Fact struct {
 	ID        [16]byte
 	Statement string
@@ -61,9 +61,35 @@ type Fact struct {
 	// Trust is user, assistant or untrusted: the least trusted role among
 	// its sources.
 	Trust string
-	// Score is the cosine similarity between the fact and the query.
+	// Score is the cosine similarity between the fact and the query, and
+	// zero outside Recall.
 	Score   float64
 	Sources []FactSource
+	// Chain is the other facts of its chain, ordered by validity; only
+	// Memory.Fact fills it.
+	Chain []Fact
+}
+
+// FactFilter selects the facts that Scope.Facts lists. The zero value of a
+// field does not filter.
+type FactFilter struct {
+	// Status is one of the statuses of Fact.
+	Status string
+	// Entity is the name of the subject entity of the facts.
+	Entity string
+	// AsOf keeps the facts valid at that instant.
+	AsOf *time.Time
+	// Cursor is the NextCursor of the previous page.
+	Cursor string
+	// Limit is the most facts of the page: 50 if zero, at most 200.
+	Limit int
+}
+
+// FactPage is a page of facts in identifier order. NextCursor is empty on
+// the last page.
+type FactPage struct {
+	Facts      []Fact
+	NextCursor string
 }
 
 // FactSource is a message a fact comes from. EpisodeID is nil if the
@@ -134,9 +160,11 @@ func WaitForExtraction(d time.Duration) RememberOption {
 type RecallOption func(*recallOptions)
 
 type recallOptions struct {
-	maxTokens  int
-	sources    []Source
-	sourcesSet bool
+	maxTokens      int
+	sources        []Source
+	sourcesSet     bool
+	asOf           *time.Time
+	includeHistory bool
 }
 
 // Source is a list of candidates that Recall can search.
@@ -151,6 +179,22 @@ const (
 // Sources limits Recall to the given sources; at least one is required.
 func Sources(sources ...Source) RecallOption {
 	return func(o *recallOptions) { o.sources, o.sourcesSet = sources, true }
+}
+
+// AsOf makes Recall return the facts valid at t instead of the active
+// ones: those whose validity starts by t and ends after it, superseded ones
+// included (FR-8).
+func AsOf(t time.Time) RecallOption {
+	return func(o *recallOptions) {
+		u := t.UTC()
+		o.asOf = &u
+	}
+}
+
+// IncludeHistory makes Recall also return superseded facts; with AsOf,
+// those whose validity ended by then.
+func IncludeHistory() RecallOption {
+	return func(o *recallOptions) { o.includeHistory = true }
 }
 
 // MaxTokens caps the estimated tokens of the returned facts and episodes,

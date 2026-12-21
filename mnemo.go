@@ -5,6 +5,7 @@ package mnemo
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/DrewGGM/mnemo/internal/retrieve"
 	"github.com/DrewGGM/mnemo/internal/store"
 )
 
@@ -27,6 +29,15 @@ const (
 	recallCandidates = 40
 	defaultMaxTokens = 1500
 )
+
+// The page sizes of Scope.Facts (docs/architecture.md §7).
+const (
+	defaultFactsPage = 50
+	maxFactsPage     = 200
+)
+
+// statuses are the statuses of a fact.
+var statuses = []string{"active", "superseded", "retracted", "archived", "quarantined"}
 
 // maxContentBytes matches the CHECK on episodes.content in 0001_init.sql.
 const maxContentBytes = 32768
@@ -168,9 +179,10 @@ func trustOf(role string) string {
 	return "untrusted"
 }
 
-// Recall returns the subject's active facts and its episodes, each ordered
-// by cosine similarity to query, most similar first, up to the token budget,
-// with the tokens it consumed and how long each stage took.
+// Recall returns the subject's active facts (with IncludeHistory also the
+// superseded ones, and with AsOf those valid then) and its episodes, each ordered by cosine similarity to query, most
+// similar first, up to the token budget, with the tokens it consumed and how
+// long each stage took.
 func (s *Scope) Recall(ctx context.Context, query string, opts ...RecallOption) (RecallResult, error) {
 	o := recallOptions{maxTokens: defaultMaxTokens}
 	for _, opt := range opts {
@@ -209,8 +221,12 @@ func (s *Scope) candidates(ctx context.Context, vec []float32, o recallOptions) 
 	var eps []store.FoundEpisode
 	var err error
 	if o.searches(SourceFactsVector) {
-		if facts, err = store.SearchFactsByVector(ctx, s.m.pool, s.scope, vec, recallCandidates); err != nil {
+		history := o.asOf != nil || o.includeHistory
+		if facts, err = store.SearchFactsByVector(ctx, s.m.pool, s.scope, vec, recallCandidates, history); err != nil {
 			return nil, nil, err
+		}
+		if o.asOf != nil {
+			facts = validAt(facts, *o.asOf, o.includeHistory)
 		}
 	}
 	if o.searches(SourceEpisodesVector) {
@@ -219,6 +235,99 @@ func (s *Scope) candidates(ctx context.Context, vec []float32, o recallOptions) 
 		}
 	}
 	return facts, eps, nil
+}
+
+// validAt keeps, in their order, the facts that retrieve.FilterAsOf keeps.
+func validAt(facts []store.FoundFact, asOf time.Time, includeHistory bool) []store.FoundFact {
+	in := make([]retrieve.Fact, len(facts))
+	byID := make(map[retrieve.ID]store.FoundFact, len(facts))
+	for i, f := range facts {
+		in[i] = retrieve.Fact{ID: f.ID, ValidFrom: f.ValidFrom, ValidTo: f.ValidTo}
+		byID[in[i].ID] = f
+	}
+	kept := retrieve.FilterAsOf(in, asOf, includeHistory)
+	out := make([]store.FoundFact, len(kept))
+	for i, f := range kept {
+		out[i] = byID[f.ID]
+	}
+	return out
+}
+
+// Timeline returns the active and superseded facts whose subject is the
+// entity that the name entity refers to, ordered by the start of their
+// validity, with their sources (FR-8). A name the subject has no entity for
+// has none.
+func (s *Scope) Timeline(ctx context.Context, entity string) ([]Fact, error) {
+	if err := validateID("subject", s.scope.SubjectID); err != nil {
+		return nil, err
+	}
+	if err := validateID("entity", entity); err != nil {
+		return nil, err
+	}
+	found, err := store.Timeline(ctx, s.m.pool, s.scope, entity)
+	if err != nil {
+		return nil, err
+	}
+	facts := make([]Fact, len(found))
+	for i, f := range found {
+		facts[i] = toFact(f)
+	}
+	return facts, nil
+}
+
+// Facts returns a page of the subject's facts that f selects, whatever
+// their status unless f.Status names one, with their sources.
+func (s *Scope) Facts(ctx context.Context, f FactFilter) (FactPage, error) {
+	q, err := s.factQuery(f)
+	if err != nil {
+		return FactPage{}, err
+	}
+	found, err := store.ListFacts(ctx, s.m.pool, s.scope, q)
+	if err != nil {
+		return FactPage{}, err
+	}
+	page := FactPage{Facts: make([]Fact, 0, len(found))}
+	limit := q.Limit - 1
+	if len(found) > limit {
+		found = found[:limit]
+		page.NextCursor = hex.EncodeToString(found[limit-1].ID[:])
+	}
+	for _, ff := range found {
+		page.Facts = append(page.Facts, toFact(ff))
+	}
+	return page, nil
+}
+
+// factQuery checks f and returns its query, which asks for one fact more
+// than the page holds, to know whether another page follows.
+func (s *Scope) factQuery(f FactFilter) (store.FactQuery, error) {
+	q := store.FactQuery{Status: f.Status, Entity: f.Entity, AsOf: f.AsOf, Limit: f.Limit + 1}
+	if err := validateID("subject", s.scope.SubjectID); err != nil {
+		return q, err
+	}
+	switch {
+	case f.Limit < 0 || f.Limit > maxFactsPage:
+		return q, fmt.Errorf("%w: limit must be between 1 and %d", ErrInvalidInput, maxFactsPage)
+	case f.Limit == 0:
+		q.Limit = defaultFactsPage + 1
+	}
+	if f.Status != "" && !slices.Contains(statuses, f.Status) {
+		return q, fmt.Errorf("%w: status must be one of %s", ErrInvalidInput, strings.Join(statuses, ", "))
+	}
+	if f.Entity != "" {
+		if err := validateID("entity", f.Entity); err != nil {
+			return q, err
+		}
+	}
+	if f.Cursor != "" {
+		b, err := hex.DecodeString(f.Cursor)
+		if err != nil || len(b) != 16 {
+			return q, fmt.Errorf("%w: cursor is not one that Facts returned", ErrInvalidInput)
+		}
+		after := [16]byte(b)
+		q.After = &after
+	}
+	return q, nil
 }
 
 func (m *Memory) observeRecall(t Timings) {
@@ -280,9 +389,13 @@ func toFact(f store.FoundFact) Fact {
 	for i, src := range f.Sources {
 		sources[i] = FactSource(src)
 	}
+	var chain []Fact
+	for _, c := range f.Chain {
+		chain = append(chain, toFact(c))
+	}
 	return Fact{
 		ID: f.ID, Statement: f.Statement, Predicate: f.Predicate, ValidFrom: f.ValidFrom, ValidTo: f.ValidTo,
-		Status: f.Status, Trust: f.Trust, Score: f.Score, Sources: sources,
+		Status: f.Status, Trust: f.Trust, Score: f.Score, Sources: sources, Chain: chain,
 	}
 }
 

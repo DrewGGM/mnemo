@@ -292,13 +292,15 @@ func TestFacts_RecallRejectsUnsupportedSources(t *testing.T) {
 
 // recallResponse is what a test checks of the JSON of POST /v1/recall.
 type recallResponse struct {
-	Facts []struct {
-		Statement string            `json:"statement"`
-		ValidFrom string            `json:"valid_from"`
-		Status    string            `json:"status"`
-		Sources   []json.RawMessage `json:"sources"`
-	} `json:"facts"`
+	Facts    []recalledFact    `json:"facts"`
 	Episodes []json.RawMessage `json:"episodes"`
+}
+
+type recalledFact struct {
+	Statement string            `json:"statement"`
+	ValidFrom string            `json:"valid_from"`
+	Status    string            `json:"status"`
+	Sources   []json.RawMessage `json:"sources"`
 }
 
 func postRecall(t *testing.T, mem extracting, body string) recallResponse {

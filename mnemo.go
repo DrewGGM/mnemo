@@ -36,6 +36,10 @@ const (
 // recallRRFK is the k of reciprocal rank fusion (docs/architecture.md §9).
 const recallRRFK = 60
 
+// defaultEvidenceSimilarity is the cosine similarity under which a vector
+// candidate is no evidence (docs/architecture.md §9).
+const defaultEvidenceSimilarity = 0.25
+
 // rerankCandidates is how many of the first fused facts, and of the first
 // fused episodes, WithRerank sends to the reranker (docs/architecture.md §4
 // and §9).
@@ -114,6 +118,11 @@ type Config struct {
 	// tenant consumes in a UTC day (TH-12). Past it, writes are stored and
 	// their extraction waits for the next day. Zero or less is no cap.
 	DailyExtractionTokens int64
+	// EvidenceSimilarity is the cosine similarity to the query that the
+	// nearest vector candidate of Recall must reach to count as evidence
+	// when no lexical or graph source finds anything (FR-12); zero takes
+	// 0.25.
+	EvidenceSimilarity float64
 }
 
 // Memory stores and recalls the memory of every tenant in one database.
@@ -128,6 +137,7 @@ type Memory struct {
 	logger                *slog.Logger
 	observer              Observer
 	dailyExtractionTokens int64
+	evidenceSimilarity    float64
 	// queued wakes the worker of this process when a write queues a job,
 	// and finished the writes waiting for a job when one changes state.
 	queued, finished signal
@@ -155,10 +165,18 @@ func Open(_ context.Context, pool *pgxpool.Pool, cfg Config) (*Memory, error) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
+	evidence := cfg.EvidenceSimilarity
+	switch {
+	case !(evidence >= 0 && evidence <= 1): // NaN too
+		return nil, fmt.Errorf("mnemo: Config.EvidenceSimilarity is %v, it must be between 0 and 1", evidence)
+	case evidence == 0:
+		evidence = defaultEvidenceSimilarity
+	}
 	return &Memory{
 		pool: pool, chat: cfg.Chat, embedder: cfg.Embedder, recallEmbedder: recallEmbedder,
 		reranker: cfg.Reranker, rerankTimeout: provider.RerankTimeout, rerankBreaker: provider.NewBreaker(time.Now),
 		logger: logger, observer: cfg.Observer, dailyExtractionTokens: cfg.DailyExtractionTokens,
+		evidenceSimilarity: evidence,
 	}, nil
 }
 
@@ -216,12 +234,15 @@ func trustOf(role string) string {
 // Recall searches the sources of the subject's memory for query and fuses
 // what they find by reciprocal rank (docs/architecture.md §9): the facts,
 // active ones (with IncludeHistory also superseded ones, and with AsOf
-// those valid then), and the episodes, each from the highest fused score
-// down, up to the token budget, with the sources searched, the tokens it
-// consumed and how long each stage took. If the query cannot be embedded
-// and a lexical source is searched, Recall goes on without the vector
-// sources and reports "vector" in Degraded. WithRerank reorders the first
-// fused candidates (docs/quality-baseline.md §4).
+// those valid then), and the episodes. It returns those that fit in the
+// token budget, in the order of the context it writes for a model's prompt
+// (RecallResult.Context), with the sources searched, the tokens it consumed
+// and how long each stage took. If no lexical or graph source finds
+// anything and no vector candidate reaches Config.EvidenceSimilarity, it
+// returns nothing and reports NoEvidence (FR-12). If the query cannot be
+// embedded and a lexical source is searched, Recall goes on without the
+// vector sources and reports "vector" in Degraded. WithRerank reorders the
+// first fused candidates (docs/quality-baseline.md §4).
 func (s *Scope) Recall(ctx context.Context, query string, opts ...RecallOption) (RecallResult, error) {
 	o := recallOptions{maxTokens: defaultMaxTokens, sources: recallSources}
 	for _, opt := range opts {
@@ -236,9 +257,12 @@ func (s *Scope) Recall(ctx context.Context, query string, opts ...RecallOption) 
 		return RecallResult{}, q.err
 	}
 	embedded := time.Now()
-	factLists, episodeLists, err := s.search(ctx, query, q, o)
+	factLists, episodeLists, evidence, err := s.search(ctx, query, q, o)
 	if err != nil {
 		return RecallResult{}, err
+	}
+	if !evidence {
+		factLists, episodeLists = nil, nil
 	}
 	searched := time.Now()
 	facts := fuse(factLists, func(f store.FoundFact) [16]byte { return f.ID }, func(f *store.FoundFact, sc float64) { f.Score = sc })
@@ -246,7 +270,8 @@ func (s *Scope) Recall(ctx context.Context, query string, opts ...RecallOption) 
 	fused := time.Now()
 	facts, eps, rr := s.rerank(ctx, query, facts, eps, o.rerank)
 	reranked := time.Now()
-	res := withinBudget(facts, eps, o.maxTokens)
+	res := assemble(facts, eps, o.maxTokens)
+	res.NoEvidence = !evidence
 	end := time.Now()
 	res.Sources, res.Degraded = q.sources, q.degraded
 	if rr.degraded {
@@ -387,12 +412,15 @@ func (s *Scope) embedQuery(ctx context.Context, query string, sources []Source) 
 }
 
 // search runs the searches of q.sources and returns one ranked list per
-// source of facts and per source of episodes. With AsOf, the facts that
-// were not valid then leave each list before it is fused.
-func (s *Scope) search(ctx context.Context, query string, q queryVector, o recallOptions) ([][]store.FoundFact, [][]store.FoundEpisode, error) {
+// source of facts and per source of episodes, and whether they hold
+// evidence: a candidate of a lexical or graph source, or a vector one at
+// least as similar to the query as Config.EvidenceSimilarity. With AsOf,
+// the facts that were not valid then leave each list before it is fused.
+func (s *Scope) search(ctx context.Context, query string, q queryVector, o recallOptions) ([][]store.FoundFact, [][]store.FoundEpisode, bool, error) {
 	history := o.asOf != nil || o.includeHistory
 	var facts [][]store.FoundFact
 	var eps [][]store.FoundEpisode
+	evidence := false
 	for _, src := range q.sources {
 		var f []store.FoundFact
 		var e []store.FoundEpisode
@@ -410,10 +438,19 @@ func (s *Scope) search(ctx context.Context, query string, q queryVector, o recal
 			e, err = store.SearchEpisodesFTS(ctx, s.m.pool, s.scope, query, recallCandidates)
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		if o.asOf != nil && f != nil {
 			f = validAt(f, *o.asOf, o.includeHistory)
+		}
+		// A vector list is nearest first, with the cosine similarity as Score.
+		switch {
+		case !isVector(src):
+			evidence = evidence || len(f) > 0 || len(e) > 0
+		case len(f) > 0:
+			evidence = evidence || f[0].Score >= s.m.evidenceSimilarity
+		case len(e) > 0:
+			evidence = evidence || e[0].Score >= s.m.evidenceSimilarity
 		}
 		if f != nil {
 			facts = append(facts, f)
@@ -422,7 +459,7 @@ func (s *Scope) search(ctx context.Context, query string, q queryVector, o recal
 			eps = append(eps, e)
 		}
 	}
-	return facts, eps, nil
+	return facts, eps, evidence, nil
 }
 
 // fuse orders the items of lists by retrieve.FuseRRF, with the fused score
@@ -581,22 +618,38 @@ func (s *Scope) validateRecall(query string, o recallOptions) error {
 	return nil
 }
 
-// withinBudget keeps facts and then episodes, in order, while their
-// estimated tokens fit in maxTokens.
-func withinBudget(facts []store.FoundFact, found []store.FoundEpisode, maxTokens int) RecallResult {
-	res := RecallResult{Facts: make([]Fact, 0, len(facts)), Episodes: make([]Episode, 0, len(found))}
-	used := 0
-	for _, f := range facts {
-		if used += estimateTokens(f.Statement); used > maxTokens {
-			return res
+// assemble writes the context of facts and episodes within maxTokens
+// (retrieve.Assemble) and returns the facts and episodes it holds, in its
+// order.
+func assemble(facts []store.FoundFact, found []store.FoundEpisode, maxTokens int) RecallResult {
+	scoredFacts := make([]retrieve.ScoredFact, len(facts))
+	factByID := make(map[retrieve.ID]store.FoundFact, len(facts))
+	for i, f := range facts {
+		sources := make([]retrieve.Source, len(f.Sources))
+		for j, src := range f.Sources {
+			sources[j] = retrieve.Source{SessionID: src.SessionID, Seq: src.Seq, Role: src.Role}
 		}
-		res.Facts = append(res.Facts, toFact(f))
+		scoredFacts[i] = retrieve.ScoredFact{
+			ID: f.ID, Statement: f.Statement, ValidFrom: f.ValidFrom, ValidTo: f.ValidTo, Trust: f.Trust,
+			Score: f.Score, Sources: sources,
+		}
+		factByID[f.ID] = f
 	}
-	for _, f := range found {
-		if used += estimateTokens(f.Content); used > maxTokens {
-			return res
+	scoredEps := make([]retrieve.ScoredEpisode, len(found))
+	epByID := make(map[retrieve.ID]store.FoundEpisode, len(found))
+	for i, e := range found {
+		scoredEps[i] = retrieve.ScoredEpisode{
+			ID: e.ID, SessionID: e.SessionID, Seq: e.Seq, Role: e.Role, Content: e.Content, OccurredAt: e.OccurredAt, Score: e.Score,
 		}
-		res.Episodes = append(res.Episodes, Episode(f))
+		epByID[e.ID] = e
+	}
+	c := retrieve.Assemble(scoredFacts, scoredEps, maxTokens)
+	res := RecallResult{Context: c.Text, Facts: make([]Fact, len(c.FactIDs)), Episodes: make([]Episode, len(c.EpisodeIDs))}
+	for i, id := range c.FactIDs {
+		res.Facts[i] = toFact(factByID[id])
+	}
+	for i, id := range c.EpisodeIDs {
+		res.Episodes[i] = Episode(epByID[id])
 	}
 	return res
 }
@@ -614,9 +667,4 @@ func toFact(f store.FoundFact) Fact {
 		ID: f.ID, Statement: f.Statement, Predicate: f.Predicate, ValidFrom: f.ValidFrom, ValidTo: f.ValidTo,
 		Status: f.Status, Trust: f.Trust, Score: f.Score, Sources: sources, Chain: chain,
 	}
-}
-
-// estimateTokens counts characters / 4, rounded up (AD-4).
-func estimateTokens(text string) int {
-	return (utf8.RuneCountInString(text) + 3) / 4
 }

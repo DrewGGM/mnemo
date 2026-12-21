@@ -105,11 +105,23 @@ type FactSource struct {
 }
 
 // RecallResult holds the facts and the episodes of the subject that the
-// query found, highest fused score first, the sources searched, what Recall
-// consumed and how long each stage took.
+// query found and that fit in the budget, in the order of Context, the
+// sources searched, what Recall consumed and how long each stage took.
 type RecallResult struct {
 	Facts    []Fact
 	Episodes []Episode
+	// Context writes Facts and Episodes for a model's prompt between
+	// <memory> and </memory>, one line each: a fact's validity, trust and
+	// statement, from the highest score down; then the round of the first
+	// fact (its source messages and the user message or reply that goes
+	// with each, among the recalled episodes); then the other episodes, from
+	// the highest score down, each with its date, role and content. Line
+	// breaks are written as \n and the memory tags of a text as [memory].
+	Context string
+	// NoEvidence reports that no lexical or graph source found anything and
+	// no vector candidate was similar enough: Facts and Episodes are empty
+	// and Context is <memory></memory>.
+	NoEvidence bool
 	// Sources are the sources searched: the requested ones, less those a
 	// degradation left out.
 	Sources []Source
@@ -228,8 +240,9 @@ func WithRerank() RecallOption {
 	return func(o *recallOptions) { o.rerank = true }
 }
 
-// MaxTokens caps the estimated tokens of the returned facts and episodes,
-// counted facts first; n must be positive. The default is 1500.
+// MaxTokens caps the estimated tokens (characters / 4) of the lines of
+// Context, in its order: the first item that does not fit ends it. n must
+// be positive; the default is 1500.
 func MaxTokens(n int) RecallOption {
 	return func(o *recallOptions) { o.maxTokens = n }
 }

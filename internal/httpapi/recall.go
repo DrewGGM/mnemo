@@ -21,12 +21,14 @@ type recallRequest struct {
 }
 
 type recallResponse struct {
-	Facts     []scoredFactJSON `json:"facts"`
-	Episodes  []episodeJSON    `json:"episodes"`
-	Sources   []mnemo.Source   `json:"sources"`
-	Degraded  []string         `json:"degraded"`
-	Usage     usageJSON        `json:"usage"`
-	TimingsMS timingsJSON      `json:"timings_ms"`
+	Facts      []scoredFactJSON `json:"facts"`
+	Episodes   []episodeJSON    `json:"episodes"`
+	Context    string           `json:"context"`
+	NoEvidence bool             `json:"no_evidence"`
+	Sources    []mnemo.Source   `json:"sources"`
+	Degraded   []string         `json:"degraded"`
+	Usage      usageJSON        `json:"usage"`
+	TimingsMS  timingsJSON      `json:"timings_ms"`
 }
 
 type usageJSON struct {
@@ -120,11 +122,13 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.respond(w, r, http.StatusOK, recallResponse{
-		Facts:    factsJSON(res.Facts),
-		Episodes: episodesJSON(res.Episodes),
-		Sources:  res.Sources,
-		Degraded: append([]string{}, res.Degraded...),
-		Usage:    usageJSON{EmbeddingTokens: res.Usage.EmbeddingTokens, RerankTokens: res.Usage.RerankTokens},
+		Facts:      factsJSON(res.Facts),
+		Episodes:   episodesJSON(res.Episodes),
+		Context:    res.Context,
+		NoEvidence: res.NoEvidence,
+		Sources:    res.Sources,
+		Degraded:   append([]string{}, res.Degraded...),
+		Usage:      usageJSON{EmbeddingTokens: res.Usage.EmbeddingTokens, RerankTokens: res.Usage.RerankTokens},
 		TimingsMS: timingsJSON{
 			Embed:      res.Timings.Embed.Milliseconds(),
 			Candidates: res.Timings.Candidates.Milliseconds(),

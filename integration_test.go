@@ -225,12 +225,13 @@ func TestRecall_OrdersByCosineSimilarity(t *testing.T) {
 
 func TestRecall_StopsAtMaxTokens(t *testing.T) {
 	s := openMemory(t).Scope(devTenant, newSubject(t))
-	// 40 characters each: 10 estimated tokens.
+	// Each line of the context is "episode 2026-03-10 15:04 user: " and the
+	// 40 characters of its content, 71 characters: 18 estimated tokens.
 	remember(t, s, "s-1",
 		"Medellin aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		"Medellin bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 		"Medellin ccccccccccccccccccccccccccccccc")
-	if got := recall(t, s, "Medellin", mnemo.MaxTokens(25)); len(got) != 2 {
-		t.Errorf("recall with 25 tokens returned %d episodes of 10 tokens, want 2", len(got))
+	if got := recall(t, s, "Medellin", mnemo.MaxTokens(53)); len(got) != 2 {
+		t.Errorf("recall with 53 tokens returned %d episodes of 18 tokens, want 2", len(got))
 	}
 }

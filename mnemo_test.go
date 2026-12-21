@@ -88,6 +88,18 @@ func TestOpen_RequiresEmbedder(t *testing.T) {
 	}
 }
 
+func TestOpen_RejectsEvidenceSimilarityOutOfRange(t *testing.T) {
+	for _, v := range []float64{-0.1, 1.1, math.NaN()} {
+		cfg := mnemo.Config{Embedder: mnemo.FakeEmbedder(1024), EvidenceSimilarity: v}
+		if _, err := mnemo.Open(t.Context(), unreachablePool(t), cfg); err == nil {
+			t.Errorf("Open accepted EvidenceSimilarity %v", v)
+		}
+	}
+	if _, err := mnemo.Open(t.Context(), unreachablePool(t), mnemo.Config{Embedder: mnemo.FakeEmbedder(1024), EvidenceSimilarity: 1}); err != nil {
+		t.Errorf("Open rejected EvidenceSimilarity 1: %v", err)
+	}
+}
+
 func openUnreachable(t *testing.T) *mnemo.Memory {
 	t.Helper()
 	mem, err := mnemo.Open(t.Context(), unreachablePool(t), mnemo.Config{Embedder: mnemo.FakeEmbedder(1024)})

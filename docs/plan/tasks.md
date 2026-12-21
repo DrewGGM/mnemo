@@ -64,7 +64,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - [x] T-021 Fuente léxica y fusión por rango recíproco
 - [x] T-022 Fuente de grafo
 - [x] T-023 Reranker con degradación · parcial (open-questions §3)
-- [ ] T-024 Ensamblado del contexto y ausencia de evidencia
+- [x] T-024 Ensamblado del contexto y ausencia de evidencia
 - [ ] T-025 Niveles de confianza, cuarentena y suite de envenenamiento
 - [ ] T-026 Consolidación
 - [ ] T-027 Olvido por decaimiento
@@ -551,11 +551,11 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Interfaces:**
   - *Produce:* `retrieve.Assemble(facts []retrieve.ScoredFact, episodes []retrieve.ScoredEpisode, maxTokens int) retrieve.Context` con `Context{Text string; FactIDs, EpisodeIDs []retrieve.ID; EstimatedTokens int}`; `retrieve.EstimateTokens(s string) int` (caracteres / 4, redondeo hacia arriba); opción `mnemo.MaxTokens(n)`; campo `NoEvidence bool`.
 - **Hecho cuando:**
-  - [ ] El texto empieza por `<memory>` y termina por `</memory>`; cada hecho ocupa una línea con su intervalo de validez, su nivel de confianza y su enunciado; cada episodio, una línea con fecha, rol y contenido.
-  - [ ] Orden: hechos por puntuación, luego la ronda de origen del primer hecho, luego episodios por puntuación; ningún elemento se corta a la mitad; `EstimatedTokens ≤ maxTokens` siempre (propiedad).
-  - [ ] `TestFR11_ProvenanceOnEveryItem` (integración, en `internal/httpapi/recall_test.go`): cada hecho devuelto trae al menos una procedencia con `session_id`, `seq`, `occurred_at` y `role` (la instantánea de `fact_sources`), y `episode_id` cuando el episodio sigue existiendo; también con `episode_id` nulo, tras borrar el episodio con el rol de migraciones (ADR-0007, decisión 4). El caso tras resumir lo cubre T-026.
-  - [ ] `TestFR12_NoEvidence`: sin coincidencia léxica ni de grafo y con similitud máxima bajo el umbral (0,25, configurable), `no_evidence` es verdadero y el texto es `<memory></memory>`.
-  - [ ] Un sujeto inexistente devuelve respuesta vacía con `no_evidence`, no un error.
+  - [x] El texto empieza por `<memory>` y termina por `</memory>`; cada hecho ocupa una línea con su intervalo de validez, su nivel de confianza y su enunciado; cada episodio, una línea con fecha, rol y contenido.
+  - [x] Orden: hechos por puntuación, luego la ronda de origen del primer hecho, luego episodios por puntuación; ningún elemento se corta a la mitad; `EstimatedTokens ≤ maxTokens` siempre (propiedad).
+  - [x] `TestFR11_ProvenanceOnEveryItem` (integración, en `internal/httpapi/recall_test.go`): cada hecho devuelto trae al menos una procedencia con `session_id`, `seq`, `occurred_at` y `role` (la instantánea de `fact_sources`), y `episode_id` cuando el episodio sigue existiendo; también con `episode_id` nulo, tras borrar el episodio con el rol de migraciones (ADR-0007, decisión 4). El caso tras resumir lo cubre T-026.
+  - [x] `TestFR12_NoEvidence`: sin coincidencia léxica ni de grafo y con similitud máxima bajo el umbral (0,25, configurable), `no_evidence` es verdadero y el texto es `<memory></memory>`.
+  - [x] Un sujeto inexistente devuelve respuesta vacía con `no_evidence`, no un error.
 - **Verificar:** `go test ./internal/retrieve -run 'TestAssemble|TestProp_Assemble' -count=1 && go test -tags=integration ./... -run 'TestFR11_|TestFR12_'`
 - **Fuera de alcance:** tokenizador exacto (deuda D-3), resumen del contexto con modelo.
 - **Riesgo → mitigación:** el umbral 0,25 es arbitrario → se ajusta solo con `dev60` y se registra el valor final en el protocolo.

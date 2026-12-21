@@ -135,7 +135,7 @@ func TestFR3_RememberStoresExtractedFactsWithSources(t *testing.T) {
 }
 
 func TestFR4_RememberDefaultsValidFromToSourceEpisode(t *testing.T) {
-	chat := &scriptedChat{answers: []string{recordedAnswer(t, answerFact("The user works as a nurse", "", 2))}}
+	chat := &scriptedChat{answers: []string{recordedAnswer(t, answerFact("The user works as a nurse in Medellin", "", 2))}}
 	s := openMemoryWithChat(t, chat).Scope(devTenant, newSubject(t))
 	if _, err := rememberSession(t, s); err != nil {
 		t.Fatalf("Remember: %v", err)

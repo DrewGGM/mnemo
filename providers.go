@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/DrewGGM/mnemo/internal/provider"
+	"github.com/DrewGGM/mnemo/internal/retrieve"
 )
 
 // Usage is what one model call consumed.
@@ -121,7 +122,7 @@ func (h httpReranker) Rerank(ctx context.Context, query string, docs []string) (
 	}
 	usage := Usage(u)
 	for _, d := range docs {
-		usage.InputTokens += estimateTokens(query) + estimateTokens(d)
+		usage.InputTokens += retrieve.EstimateTokens(query) + retrieve.EstimateTokens(d)
 	}
 	return scores, usage, nil
 }
@@ -188,7 +189,7 @@ func (f fakeEmbedder) Embed(_ context.Context, texts []string) ([][]float32, Usa
 	tokens := 0
 	for i, text := range texts {
 		vecs[i] = f.vector(text)
-		tokens += estimateTokens(text)
+		tokens += retrieve.EstimateTokens(text)
 	}
 	return vecs, Usage{InputTokens: tokens, Provider: "fake", Model: "fake"}, nil
 }

@@ -423,7 +423,7 @@ Petición y respuesta de `recall`:
     "sources": [{"episode_id": "…", "session_id": "s-7", "seq": 3, "occurred_at": "2026-03-10T15:04:00Z", "role": "user"}]
   }],
   "episodes": [{"id": "…", "session_id": "s-7", "seq": 4, "role": "user", "content": "…", "occurred_at": "…", "score": 0.027}],
-  "context": "<memory>\n[hecho · válido 2026-03-10 → 2026-08-02] Vive en Bogotá\n…\n</memory>",
+  "context": "<memory>\nfact [2026-03-10 → 2026-08-02) user: Vive en Bogotá\n…\n</memory>",
   "no_evidence": false,
   "degraded": [],
   "usage": {"embedding_tokens": 9, "rerank_tokens": 0},
@@ -476,6 +476,7 @@ type Config struct {
     Logger    *slog.Logger
     Observer  Observer    // opcional: recibe llamadas a modelos, etapas de recall e intentos de trabajos
     DailyExtractionTokens int64 // tope diario de tokens de extracción por inquilino; 0, sin tope (TH-12)
+    EvidenceSimilarity float64  // similitud coseno mínima del mejor candidato vectorial como evidencia (FR-12); 0 = 0,25
 }
 
 // Observer recibe lo que mide la memoria (T-016); el servicio lo conecta a /metrics.
@@ -533,7 +534,7 @@ prompt := system + "\n" + r.Context
 
 **Entidades.** Normalización (minúsculas, sin acentos ni artículos), coincidencia exacta y, si no hay, similitud de trigramas ≥ 0,6 dentro del sujeto. Sin llamada al modelo.
 
-**Recuperación.** Hasta 40 candidatos por fuente. Fuente de grafo: entidades cuyo nombre aparece en la consulta (`strict_word_similarity` de pg_trgm ≥ 0,6 sobre palabras enteras) → hechos donde son sujeto u objeto → un salto más por `object_entity_id`, hasta 40 por `last_confirmed_at`. Filtros antes de fusionar: estado (`active`; también `superseded` si hay `as_of` o `include_history`), validez respecto a `as_of` (`retrieve.FilterAsOf`: `valid_from ≤ as_of < valid_to`; con `include_history`, también lo que dejó de valer antes), confianza. Fusión por rango recíproco: `score(d) = Σ 1 / (60 + rango_i(d))`. Reranker (si se pide): los 50 primeros hechos fusionados y los 50 primeros episodios van en una llamada, con 1,5 s de límite y sin reintentos, y quedan solo esos, ordenados por su puntuación, que sustituye a la fusionada; sin reranker, si falla o tras 5 fallos seguidos (30 s sin llamarlo), se conserva el orden fusionado y `degraded` incluye `rerank`. Umbral de evidencia: si el mejor candidato vectorial tiene similitud coseno < 0,25 y no hay coincidencia léxica ni de grafo, `no_evidence = true` (valor inicial, se ajusta en el subconjunto de desarrollo). Ensamblado: hechos primero, luego la ronda de origen del hecho mejor situado, luego episodios; se corta al alcanzar `max_tokens`, estimadas como caracteres / 4.
+**Recuperación.** Hasta 40 candidatos por fuente. Fuente de grafo: entidades cuyo nombre aparece en la consulta (`strict_word_similarity` de pg_trgm ≥ 0,6 sobre palabras enteras) → hechos donde son sujeto u objeto → un salto más por `object_entity_id`, hasta 40 por `last_confirmed_at`. Filtros antes de fusionar: estado (`active`; también `superseded` si hay `as_of` o `include_history`), validez respecto a `as_of` (`retrieve.FilterAsOf`: `valid_from ≤ as_of < valid_to`; con `include_history`, también lo que dejó de valer antes), confianza. Fusión por rango recíproco: `score(d) = Σ 1 / (60 + rango_i(d))`. Reranker (si se pide): los 50 primeros hechos fusionados y los 50 primeros episodios van en una llamada, con 1,5 s de límite y sin reintentos, y quedan solo esos, ordenados por su puntuación, que sustituye a la fusionada; sin reranker, si falla o tras 5 fallos seguidos (30 s sin llamarlo), se conserva el orden fusionado y `degraded` incluye `rerank`. Umbral de evidencia: si el mejor candidato vectorial tiene similitud coseno < 0,25 y no hay coincidencia léxica ni de grafo, `no_evidence = true` (valor inicial, se ajusta en el subconjunto de desarrollo). Sin evidencia no se fusiona nada y la respuesta va vacía. Ensamblado (`retrieve.Assemble`): una línea por elemento entre `<memory>` y `</memory>`; hechos por puntuación (`fact [valid_from → valid_to) trust: enunciado`, fechas sin hora y `…` para un extremo abierto), luego la ronda de origen del hecho mejor situado (sus mensajes de origen y, de cada uno, la respuesta que sigue a un mensaje de usuario o el mensaje de usuario que responde uno del asistente, entre los episodios recuperados), luego los demás episodios por puntuación (`episode fecha hora rol: contenido`); los saltos de línea se escriben `\n` y las etiquetas `<memory>` de un texto como `[memory]`. El primer elemento que no cabe en `max_tokens` (caracteres / 4 de las líneas, sin contar las etiquetas) termina el contexto, de modo que ninguno se corta.
 
 **Decaimiento.** `score = importance × 0,5^(edad_días / 90) × (1 + ln(1 + access_count))`. Se archiva si `score < 0,05` y la última confirmación tiene más de 30 días. Valores iniciales; la ablación A8 los varía.
 

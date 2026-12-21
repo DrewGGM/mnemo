@@ -158,9 +158,10 @@ func recallResponse(t *testing.T) map[string]json.RawMessage {
 
 func TestFR23_RecallResponseHasUsage(t *testing.T) {
 	var usage map[string]int
-	if err := json.Unmarshal(recallResponse(t)["usage"], &usage); err != nil || usage["embedding_tokens"] != 2 {
-		// "Medellin" is 8 characters: 2 tokens of the fake embedder.
-		t.Errorf("usage = %v, %v; want embedding_tokens 2", usage, err)
+	err := json.Unmarshal(recallResponse(t)["usage"], &usage)
+	// "Medellin" is 8 characters: 2 tokens of the fake embedder.
+	if n, ok := usage["rerank_tokens"]; err != nil || usage["embedding_tokens"] != 2 || !ok || n != 0 {
+		t.Errorf("usage = %v, %v; want embedding_tokens 2 and rerank_tokens 0", usage, err)
 	}
 }
 
@@ -169,7 +170,7 @@ func TestFR23_RecallResponseHasStageTimings(t *testing.T) {
 	if err := json.Unmarshal(recallResponse(t)["timings_ms"], &timings); err != nil {
 		t.Fatalf("timings_ms: %v", err)
 	}
-	for _, stage := range []string{"embed", "candidates", "fuse", "assemble", "total"} {
+	for _, stage := range []string{"embed", "candidates", "fuse", "rerank", "assemble", "total"} {
 		if v, ok := timings[stage]; !ok || v < 0 {
 			t.Errorf("timings_ms[%s] = %d, %v; want a duration", stage, v, ok)
 		}
@@ -226,4 +227,23 @@ func TestFR23_UsageReportRejectsInvalidQueries(t *testing.T) {
 	for _, q := range []string{"?group_by=subject", "?from=yesterday", "?from=2026-03-10T00:00:00Z&to=2026-03-09T00:00:00Z"} {
 		wantStatus(t, s.do(t, key, http.MethodGet, "/v1/usage"+q, ""), "GET /v1/usage"+q, http.StatusUnprocessableEntity, "VALIDATION_FAILED")
 	}
+}
+
+func TestFR10_RerankWithoutRerankerIsDegradedAndCounted(t *testing.T) {
+	s, _ := meteredServer(t)
+	key := storetest.Key(t, storetest.Tenant(t), "", "read", "write")
+	subject := newSubject(t)
+	wantStatus(t, s.do(t, key, http.MethodPost, "/v1/episodes", episodesBody(subject)), "POST /v1/episodes", http.StatusAccepted, "")
+	rec := s.do(t, key, http.MethodPost, "/v1/recall", `{"subject":"`+subject+`","query":"Medellin","rerank":true}`)
+	wantStatus(t, rec, "POST /v1/recall", http.StatusOK, "")
+	var got struct {
+		Degraded []string `json:"degraded"`
+		Episodes []struct {
+			Content string `json:"content"`
+		} `json:"episodes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || len(got.Degraded) != 1 || got.Degraded[0] != "rerank" || len(got.Episodes) != 1 {
+		t.Errorf("recall %s: want one episode and degraded [rerank]", rec.Body)
+	}
+	wantLines(t, scrape(t, s), `mnemo_recall_degraded_total{source="rerank"} 1`)
 }

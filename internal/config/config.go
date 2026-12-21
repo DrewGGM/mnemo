@@ -31,6 +31,7 @@ type Config struct {
 	EmbedModel   string
 	EmbedDim     int
 	RerankURL    string
+	RerankAPIKey string
 	// DailyExtractionTokens caps the extraction tokens of a tenant in a UTC
 	// day; 0 is no cap.
 	DailyExtractionTokens int64
@@ -49,6 +50,7 @@ func Load(getenv func(string) string) (Config, error) {
 		EmbedAPIKey:  getenv("MNEMO_EMBED_API_KEY"),
 		EmbedModel:   getenv("MNEMO_EMBED_MODEL"),
 		RerankURL:    getenv("MNEMO_RERANK_URL"),
+		RerankAPIKey: getenv("MNEMO_RERANK_API_KEY"),
 	}
 	if cfg.ListenAddr == "" {
 		cfg.ListenAddr = defaultListenAddr

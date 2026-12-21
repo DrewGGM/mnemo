@@ -31,7 +31,7 @@ type Metrics struct {
 	requests, requestSeconds *family
 	stageSeconds, jobSeconds *family
 	providerErrors, tokens   *family
-	authFailures             *family
+	authFailures, degraded   *family
 	statsMu                  sync.Mutex
 	stats                    mnemo.Stats
 	statsAt                  time.Time
@@ -48,6 +48,7 @@ func NewMetrics() *Metrics {
 		providerErrors: newFamily("mnemo_provider_errors_total", "Failed model calls; provider is unknown when the call reported none.", "counter", nil, "provider", "op", "kind"),
 		tokens:         newFamily("mnemo_provider_tokens_total", "Tokens that model calls consumed.", "counter", nil, "provider", "model", "direction"),
 		authFailures:   newFamily("mnemo_auth_failures_total", "Requests refused for their credential, by reason.", "counter", nil, "reason"),
+		degraded:       newFamily("mnemo_recall_degraded_total", "Recalls that skipped a part that failed: vector or rerank.", "counter", nil, "source"),
 	}
 }
 
@@ -77,6 +78,14 @@ func (m *Metrics) ProviderCall(op string, u mnemo.Usage, _ time.Duration, err er
 func (m *Metrics) Stage(op, stage string, d time.Duration) {
 	if op == "recall" {
 		m.stageSeconds.observe(d.Seconds(), stage)
+	}
+}
+
+// Degraded counts a recall that skipped a part; other operations have no
+// series.
+func (m *Metrics) Degraded(op, part string) {
+	if op == "recall" {
+		m.degraded.add(1, part)
 	}
 }
 
@@ -120,7 +129,7 @@ func (d Deps) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	for _, f := range []*family{
 		d.Metrics.requests, d.Metrics.requestSeconds, d.Metrics.stageSeconds, d.Metrics.jobSeconds,
-		d.Metrics.providerErrors, d.Metrics.tokens, d.Metrics.authFailures,
+		d.Metrics.providerErrors, d.Metrics.tokens, d.Metrics.authFailures, d.Metrics.degraded,
 	} {
 		f.write(&b)
 	}

@@ -481,7 +481,8 @@ type Config struct {
 // Observer recibe lo que mide la memoria (T-016); el servicio lo conecta a /metrics.
 type Observer interface {
     ProviderCall(op string, u Usage, d time.Duration, err error)
-    Stage(op, stage string, d time.Duration)   // recall: embed, candidates, fuse, assemble, total
+    Stage(op, stage string, d time.Duration)   // recall: embed, candidates, fuse, rerank, assemble, total
+    Degraded(op, part string)                  // recall: vector, rerank
     Job(kind, outcome string, d time.Duration) // done, error, postponed, lease_lost
 }
 
@@ -532,7 +533,7 @@ prompt := system + "\n" + r.Context
 
 **Entidades.** Normalización (minúsculas, sin acentos ni artículos), coincidencia exacta y, si no hay, similitud de trigramas ≥ 0,6 dentro del sujeto. Sin llamada al modelo.
 
-**Recuperación.** Hasta 40 candidatos por fuente. Fuente de grafo: entidades cuyo nombre aparece en la consulta (`strict_word_similarity` de pg_trgm ≥ 0,6 sobre palabras enteras) → hechos donde son sujeto u objeto → un salto más por `object_entity_id`, hasta 40 por `last_confirmed_at`. Filtros antes de fusionar: estado (`active`; también `superseded` si hay `as_of` o `include_history`), validez respecto a `as_of` (`retrieve.FilterAsOf`: `valid_from ≤ as_of < valid_to`; con `include_history`, también lo que dejó de valer antes), confianza. Fusión por rango recíproco: `score(d) = Σ 1 / (60 + rango_i(d))`. Umbral de evidencia: si el mejor candidato vectorial tiene similitud coseno < 0,25 y no hay coincidencia léxica ni de grafo, `no_evidence = true` (valor inicial, se ajusta en el subconjunto de desarrollo). Ensamblado: hechos primero, luego la ronda de origen del hecho mejor situado, luego episodios; se corta al alcanzar `max_tokens`, estimadas como caracteres / 4.
+**Recuperación.** Hasta 40 candidatos por fuente. Fuente de grafo: entidades cuyo nombre aparece en la consulta (`strict_word_similarity` de pg_trgm ≥ 0,6 sobre palabras enteras) → hechos donde son sujeto u objeto → un salto más por `object_entity_id`, hasta 40 por `last_confirmed_at`. Filtros antes de fusionar: estado (`active`; también `superseded` si hay `as_of` o `include_history`), validez respecto a `as_of` (`retrieve.FilterAsOf`: `valid_from ≤ as_of < valid_to`; con `include_history`, también lo que dejó de valer antes), confianza. Fusión por rango recíproco: `score(d) = Σ 1 / (60 + rango_i(d))`. Reranker (si se pide): los 50 primeros hechos fusionados y los 50 primeros episodios van en una llamada, con 1,5 s de límite y sin reintentos, y quedan solo esos, ordenados por su puntuación, que sustituye a la fusionada; sin reranker, si falla o tras 5 fallos seguidos (30 s sin llamarlo), se conserva el orden fusionado y `degraded` incluye `rerank`. Umbral de evidencia: si el mejor candidato vectorial tiene similitud coseno < 0,25 y no hay coincidencia léxica ni de grafo, `no_evidence = true` (valor inicial, se ajusta en el subconjunto de desarrollo). Ensamblado: hechos primero, luego la ronda de origen del hecho mejor situado, luego episodios; se corta al alcanzar `max_tokens`, estimadas como caracteres / 4.
 
 **Decaimiento.** `score = importance × 0,5^(edad_días / 90) × (1 + ln(1 + access_count))`. Se archiva si `score < 0,05` y la última confirmación tiene más de 30 días. Valores iniciales; la ablación A8 los varía.
 

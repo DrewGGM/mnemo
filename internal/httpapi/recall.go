@@ -17,6 +17,7 @@ type recallRequest struct {
 	// AsOf is nil when the field is absent, which returns the active facts.
 	AsOf           *time.Time `json:"as_of"`
 	IncludeHistory bool       `json:"include_history"`
+	Rerank         bool       `json:"rerank"`
 }
 
 type recallResponse struct {
@@ -30,6 +31,7 @@ type recallResponse struct {
 
 type usageJSON struct {
 	EmbeddingTokens int `json:"embedding_tokens"`
+	RerankTokens    int `json:"rerank_tokens"`
 }
 
 type factJSON struct {
@@ -74,6 +76,7 @@ type timingsJSON struct {
 	Embed      int64 `json:"embed"`
 	Candidates int64 `json:"candidates"`
 	Fuse       int64 `json:"fuse"`
+	Rerank     int64 `json:"rerank"`
 	Assemble   int64 `json:"assemble"`
 	Total      int64 `json:"total"`
 }
@@ -108,6 +111,9 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 	if req.IncludeHistory {
 		opts = append(opts, mnemo.IncludeHistory())
 	}
+	if req.Rerank {
+		opts = append(opts, mnemo.WithRerank())
+	}
 	res, err := scope.Recall(r.Context(), req.Query, opts...)
 	if err != nil {
 		d.fail(w, r, err)
@@ -118,11 +124,12 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 		Episodes: episodesJSON(res.Episodes),
 		Sources:  res.Sources,
 		Degraded: append([]string{}, res.Degraded...),
-		Usage:    usageJSON{EmbeddingTokens: res.Usage.EmbeddingTokens},
+		Usage:    usageJSON{EmbeddingTokens: res.Usage.EmbeddingTokens, RerankTokens: res.Usage.RerankTokens},
 		TimingsMS: timingsJSON{
 			Embed:      res.Timings.Embed.Milliseconds(),
 			Candidates: res.Timings.Candidates.Milliseconds(),
 			Fuse:       res.Timings.Fuse.Milliseconds(),
+			Rerank:     res.Timings.Rerank.Milliseconds(),
 			Assemble:   res.Timings.Assemble.Milliseconds(),
 			Total:      res.Timings.Total.Milliseconds(),
 		},

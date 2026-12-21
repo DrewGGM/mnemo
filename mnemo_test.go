@@ -175,6 +175,23 @@ func TestOpenAICompatibleRecallEmbedder_RetriesOnce(t *testing.T) {
 	}
 }
 
+// Neither answer of a reranker reports tokens, so HTTPReranker estimates
+// them: the query once per document and the documents.
+func TestHTTPReranker_EstimatesTokens(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"scores":[0.5,0.25]}`))
+	}))
+	defer srv.Close()
+	// "where" is 2 tokens, "tea" 1 and "green tea" 3.
+	scores, u, err := mnemo.HTTPReranker(srv.URL, "").Rerank(t.Context(), "where", []string{"tea", "green tea"})
+	if err != nil || !slices.Equal(scores, []float64{0.5, 0.25}) || u.InputTokens != 8 || u.Provider != "127.0.0.1" {
+		t.Errorf("scores %v, usage %+v, error %v; want the scores and 8 input tokens", scores, u, err)
+	}
+	if _, _, err := mnemo.HTTPReranker("ftp://rerank.local", "").Rerank(t.Context(), "where", []string{"tea"}); err == nil {
+		t.Error("a reranker with an ftp URL answered")
+	}
+}
+
 // A zero vector has no cosine distance, so it must fail before storage.
 func TestRecall_RejectsZeroVector(t *testing.T) {
 	mem, err := mnemo.Open(t.Context(), unreachablePool(t), mnemo.Config{Embedder: zeroEmbedder{}})

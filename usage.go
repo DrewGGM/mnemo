@@ -26,8 +26,11 @@ type Observer interface {
 	// failed.
 	ProviderCall(op string, u Usage, d time.Duration, err error)
 	// Stage reports how long a stage of op took: embed, candidates,
-	// fuse, assemble or total for recall.
+	// fuse, rerank, assemble or total for recall.
 	Stage(op, stage string, d time.Duration)
+	// Degraded reports a part of op that failed and was skipped: vector
+	// or rerank for recall.
+	Degraded(op, part string)
 	// Job reports how an attempt of a job of kind ended (done, error,
 	// postponed or lease_lost) and how long it ran.
 	Job(kind, outcome string, d time.Duration)

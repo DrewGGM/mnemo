@@ -21,6 +21,9 @@ func NewEmbedder(baseURL, apiKey, model string, dim int) (*Embedder, error) {
 	if dim < 1 {
 		return nil, errors.New("embedding dimension must be positive")
 	}
+	if err := requireModel(model); err != nil {
+		return nil, err
+	}
 	ep, err := newEndpoint(baseURL, "/embeddings", apiKey, model, embedTimeout)
 	if err != nil {
 		return nil, err

@@ -160,6 +160,7 @@ type jobOutcomes chan string
 
 func (jobOutcomes) ProviderCall(string, mnemo.Usage, time.Duration, error) {}
 func (jobOutcomes) Stage(string, string, time.Duration)                    {}
+func (jobOutcomes) Degraded(string, string)                                {}
 func (o jobOutcomes) Job(_, outcome string, _ time.Duration)               { o <- outcome }
 
 func TestUsage_QuotaPostponesExtraction(t *testing.T) {

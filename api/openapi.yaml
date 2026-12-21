@@ -352,7 +352,7 @@
           "sources": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/components/schemas/Source"}, "description": "Every source if omitted. Each source returns up to 40 candidates, fused by reciprocal rank"},
           "as_of": {"type": "string", "format": "date-time", "description": "Returns the facts valid at this instant, superseded ones included, instead of the active ones; it must carry a time zone"},
           "include_history": {"type": "boolean", "default": false, "description": "Also returns superseded facts; with as_of, those whose validity ended by then"},
-          "rerank": {"type": "boolean", "default": false, "x-mnemo-task": "T-023"},
+          "rerank": {"type": "boolean", "default": false, "description": "Sends the first 50 fused facts and the first 50 fused episodes to the reranker and returns those only, ordered by its scores; without a reranker, or if it fails or takes more than 1.5 s, keeps the fused order and reports rerank in degraded"},
           "include_untrusted": {"type": "boolean", "default": false, "x-mnemo-task": "T-025"},
           "track_access": {"type": "boolean", "default": true, "x-mnemo-task": "T-027"}
         }
@@ -407,9 +407,9 @@
           "context": {"type": "string", "description": "<memory>…</memory>, one line per item", "x-mnemo-task": "T-024"},
           "no_evidence": {"type": "boolean", "x-mnemo-task": "T-024"},
           "sources": {"type": "array", "items": {"$ref": "#/components/schemas/Source"}, "description": "The sources searched: the requested ones, less those a degradation left out"},
-          "degraded": {"type": "array", "items": {"type": "string"}, "description": "The parts of recall that failed and were skipped: vector when the query could not be embedded"},
-          "usage": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Tokens the recall consumed: embedding_tokens, and later rerank_tokens"},
-          "timings_ms": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Milliseconds per stage: embed, candidates, fuse, assemble, total, and later rerank"}
+          "degraded": {"type": "array", "items": {"type": "string"}, "description": "The parts of recall that failed and were skipped: vector when the query could not be embedded, rerank when rerank was asked for and the reranker is missing or failed"},
+          "usage": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Tokens the recall consumed: embedding_tokens, and rerank_tokens, estimated as characters / 4 of the query once per document plus the documents"},
+          "timings_ms": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Milliseconds per stage: embed, candidates, fuse, rerank, assemble and total"}
         }
       },
       "FactPage": {

@@ -43,6 +43,9 @@ type Chat struct {
 
 // NewChat checks baseURL and model; apiKey may be empty for a local server.
 func NewChat(baseURL, apiKey, model string) (*Chat, error) {
+	if err := requireModel(model); err != nil {
+		return nil, err
+	}
 	ep, err := newEndpoint(baseURL, "/chat/completions", apiKey, model, chatTimeout)
 	if err != nil {
 		return nil, err

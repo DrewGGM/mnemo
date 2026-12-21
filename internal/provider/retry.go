@@ -40,13 +40,11 @@ type endpoint struct {
 	wait    func(ctx context.Context, d time.Duration) error
 }
 
+// newEndpoint checks baseURL only: the reranker has no model name.
 func newEndpoint(baseURL, path, apiKey, model string, timeout time.Duration) (endpoint, error) {
 	u, err := checkBaseURL(baseURL)
 	if err != nil {
 		return endpoint{}, err
-	}
-	if model == "" {
-		return endpoint{}, errors.New("model name is required")
 	}
 	return endpoint{
 		url:      strings.TrimSuffix(baseURL, "/") + path,
@@ -58,6 +56,13 @@ func newEndpoint(baseURL, path, apiKey, model string, timeout time.Duration) (en
 		retries:  maxRetries,
 		wait:     sleep,
 	}, nil
+}
+
+func requireModel(model string) error {
+	if model == "" {
+		return errors.New("model name is required")
+	}
+	return nil
 }
 
 // noRedirects hands a 3xx back as the answer, a final error: following it

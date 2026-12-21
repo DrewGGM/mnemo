@@ -4,11 +4,13 @@
 package mnemo
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/DrewGGM/mnemo/internal/provider"
 	"github.com/DrewGGM/mnemo/internal/retrieve"
 	"github.com/DrewGGM/mnemo/internal/store"
 )
@@ -32,6 +35,11 @@ const (
 
 // recallRRFK is the k of reciprocal rank fusion (docs/architecture.md §9).
 const recallRRFK = 60
+
+// rerankCandidates is how many of the first fused facts, and of the first
+// fused episodes, WithRerank sends to the reranker (docs/architecture.md §4
+// and §9).
+const rerankCandidates = 50
 
 // recallSources are the sources Recall can search, and searches without the
 // Sources option.
@@ -92,6 +100,9 @@ type Config struct {
 	// OpenAICompatibleRecallEmbedder, so that a provider that is down
 	// degrades recall quickly instead of slowing it. Its Dim must be 1024.
 	RecallEmbedder Embedder
+	// Reranker, if not nil, reorders the fused candidates of Recall with
+	// WithRerank.
+	Reranker Reranker
 	// Logger records what a caller does not see: the failed attempts of
 	// jobs, the writes stored without embeddings, the model calls whose
 	// usage could not be stored and the daily cleanup. Nil discards it.
@@ -111,6 +122,9 @@ type Memory struct {
 	chat                  ChatModel
 	embedder              Embedder
 	recallEmbedder        Embedder
+	reranker              Reranker
+	rerankTimeout         time.Duration
+	rerankBreaker         *provider.Breaker
 	logger                *slog.Logger
 	observer              Observer
 	dailyExtractionTokens int64
@@ -142,8 +156,9 @@ func Open(_ context.Context, pool *pgxpool.Pool, cfg Config) (*Memory, error) {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Memory{
-		pool: pool, chat: cfg.Chat, embedder: cfg.Embedder, recallEmbedder: recallEmbedder, logger: logger,
-		observer: cfg.Observer, dailyExtractionTokens: cfg.DailyExtractionTokens,
+		pool: pool, chat: cfg.Chat, embedder: cfg.Embedder, recallEmbedder: recallEmbedder,
+		reranker: cfg.Reranker, rerankTimeout: provider.RerankTimeout, rerankBreaker: provider.NewBreaker(time.Now),
+		logger: logger, observer: cfg.Observer, dailyExtractionTokens: cfg.DailyExtractionTokens,
 	}, nil
 }
 
@@ -205,7 +220,8 @@ func trustOf(role string) string {
 // down, up to the token budget, with the sources searched, the tokens it
 // consumed and how long each stage took. If the query cannot be embedded
 // and a lexical source is searched, Recall goes on without the vector
-// sources and reports "vector" in Degraded.
+// sources and reports "vector" in Degraded. WithRerank reorders the first
+// fused candidates (docs/quality-baseline.md §4).
 func (s *Scope) Recall(ctx context.Context, query string, opts ...RecallOption) (RecallResult, error) {
 	o := recallOptions{maxTokens: defaultMaxTokens, sources: recallSources}
 	for _, opt := range opts {
@@ -228,20 +244,106 @@ func (s *Scope) Recall(ctx context.Context, query string, opts ...RecallOption) 
 	facts := fuse(factLists, func(f store.FoundFact) [16]byte { return f.ID }, func(f *store.FoundFact, sc float64) { f.Score = sc })
 	eps := fuse(episodeLists, func(e store.FoundEpisode) [16]byte { return e.ID }, func(e *store.FoundEpisode, sc float64) { e.Score = sc })
 	fused := time.Now()
+	facts, eps, rr := s.rerank(ctx, query, facts, eps, o.rerank)
+	reranked := time.Now()
 	res := withinBudget(facts, eps, o.maxTokens)
 	end := time.Now()
 	res.Sources, res.Degraded = q.sources, q.degraded
-	res.Usage = RecallUsage{EmbeddingTokens: q.usage.InputTokens}
+	if rr.degraded {
+		res.Degraded = append(res.Degraded, "rerank")
+	}
+	res.Usage = RecallUsage{EmbeddingTokens: q.usage.InputTokens, RerankTokens: rr.usage.InputTokens}
 	res.Timings = Timings{
 		Embed: embedded.Sub(start), Candidates: searched.Sub(embedded), Fuse: fused.Sub(searched),
-		Assemble: end.Sub(fused), Total: end.Sub(start),
+		Rerank: rr.took, Assemble: end.Sub(reranked), Total: end.Sub(start),
 	}
 	// Recorded after the stages are timed, so the record is in none of them.
 	if q.vec != nil {
 		s.m.charge(ctx, call{scope: s.scope, op: "recall"}, q.usage, q.took, nil)
 	}
-	s.m.observeRecall(res.Timings)
+	if rr.called {
+		s.m.charge(ctx, call{scope: s.scope, op: "recall"}, rr.usage, rr.took, rr.err)
+	}
+	s.m.observeRecall(res.Timings, rr.called, res.Degraded)
 	return res, nil
+}
+
+// reranking is how the reranker of a recall went.
+type reranking struct {
+	// called is false when no reranker was asked for, there was none, or
+	// its circuit breaker was open.
+	called   bool
+	degraded bool
+	usage    Usage
+	took     time.Duration
+	err      error
+}
+
+// rerank, if want, sends the first rerankCandidates facts and episodes to
+// the reranker in one call and returns those only, ordered by its scores.
+// Without a reranker, with its circuit breaker open, or if it fails or
+// takes longer than rerankTimeout, the lists stay as they are and the
+// recall is degraded.
+func (s *Scope) rerank(ctx context.Context, query string, facts []store.FoundFact, eps []store.FoundEpisode, want bool) ([]store.FoundFact, []store.FoundEpisode, reranking) {
+	var r reranking
+	switch {
+	case !want || len(facts)+len(eps) == 0:
+		return facts, eps, r
+	case s.m.reranker == nil || !s.m.rerankBreaker.Allow():
+		r.degraded = true
+		return facts, eps, r
+	}
+	// Copies, so that sorting them leaves the caller's lists as they were.
+	headFacts := slices.Clone(facts[:min(len(facts), rerankCandidates)])
+	headEps := slices.Clone(eps[:min(len(eps), rerankCandidates)])
+	docs := make([]string, 0, len(headFacts)+len(headEps))
+	for _, f := range headFacts {
+		docs = append(docs, f.Statement)
+	}
+	for _, e := range headEps {
+		docs = append(docs, e.Content)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, s.m.rerankTimeout)
+	start := time.Now()
+	scores, u, err := s.m.reranker.Rerank(callCtx, query, docs)
+	cancel()
+	r.called, r.usage, r.took = true, u, time.Since(start)
+	if err == nil {
+		err = checkScores(scores, len(docs))
+	}
+	// The caller giving up says nothing of the reranker.
+	if ctx.Err() == nil {
+		s.m.rerankBreaker.Record(err)
+	}
+	if err != nil {
+		r.err, r.degraded = fmt.Errorf("rerank: %w", err), true
+		s.m.logger.Warn("recall keeps the fused order: the reranker failed", "error", r.err)
+		return facts, eps, r
+	}
+	for i := range headFacts {
+		headFacts[i].Score = scores[i]
+	}
+	for i := range headEps {
+		headEps[i].Score = scores[len(headFacts)+i]
+	}
+	// Stable, so that equal scores keep the fused order.
+	slices.SortStableFunc(headFacts, func(a, b store.FoundFact) int { return cmp.Compare(b.Score, a.Score) })
+	slices.SortStableFunc(headEps, func(a, b store.FoundEpisode) int { return cmp.Compare(b.Score, a.Score) })
+	return headFacts, headEps, r
+}
+
+// checkScores rejects scores that cannot order docs documents: one each,
+// and each a finite number, which JSON can carry.
+func checkScores(scores []float64, docs int) error {
+	if len(scores) != docs {
+		return fmt.Errorf("got %d scores for %d documents", len(scores), docs)
+	}
+	for i, sc := range scores {
+		if math.IsNaN(sc) || math.IsInf(sc, 0) {
+			return fmt.Errorf("score %d is not a finite number", i)
+		}
+	}
+	return nil
 }
 
 // queryVector is the embedding of a recall's query and the sources the
@@ -437,15 +539,23 @@ func (s *Scope) factQuery(f FactFilter) (store.FactQuery, error) {
 	return q, nil
 }
 
-func (m *Memory) observeRecall(t Timings) {
+// observeRecall reports the stages of a recall, the rerank stage only if
+// the reranker was called, and what it degraded.
+func (m *Memory) observeRecall(t Timings, reranked bool, degraded []string) {
 	if m.observer == nil {
 		return
 	}
 	m.observer.Stage("recall", "embed", t.Embed)
 	m.observer.Stage("recall", "candidates", t.Candidates)
 	m.observer.Stage("recall", "fuse", t.Fuse)
+	if reranked {
+		m.observer.Stage("recall", "rerank", t.Rerank)
+	}
 	m.observer.Stage("recall", "assemble", t.Assemble)
 	m.observer.Stage("recall", "total", t.Total)
+	for _, part := range degraded {
+		m.observer.Degraded("recall", part)
+	}
 }
 
 func (s *Scope) validateRecall(query string, o recallOptions) error {

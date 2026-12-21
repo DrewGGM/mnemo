@@ -63,7 +63,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - [x] T-020 Consulta con fecha de referencia y línea de tiempo
 - [x] T-021 Fuente léxica y fusión por rango recíproco
 - [x] T-022 Fuente de grafo
-- [ ] T-023 Reranker con degradación
+- [x] T-023 Reranker con degradación · parcial (open-questions §3)
 - [ ] T-024 Ensamblado del contexto y ausencia de evidencia
 - [ ] T-025 Niveles de confianza, cuarentena y suite de envenenamiento
 - [ ] T-026 Consolidación
@@ -533,10 +533,10 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Interfaces:**
   - *Produce:* `mnemo.Reranker { Rerank(ctx, query string, docs []string) ([]float64, mnemo.Usage, error) }`; `mnemo.HTTPReranker(url, apiKey string) mnemo.Reranker`; opción `mnemo.WithRerank()`; campo `Degraded []string` en `mnemo.RecallResult`.
 - **Hecho cuando:**
-  - [ ] Con reranker configurado y pedido, los 50 primeros candidatos fusionados se reordenan por la puntuación devuelta.
-  - [ ] `TestFR10_RerankTimeoutDegrades`: un reranker que tarda más de 1,5 s (tiempo inyectable) deja el orden fusionado y `degraded` contiene `"rerank"`; la respuesta no es un error.
-  - [ ] Tras 5 fallos seguidos el cortacircuitos se abre 30 s y no se hacen llamadas (prueba con reloj inyectado).
-  - [ ] Sin reranker configurado, pedirlo no falla y `degraded` contiene `"rerank"`.
+  - [x] Con reranker configurado y pedido, los 50 primeros candidatos fusionados se reordenan por la puntuación devuelta.
+  - [x] `TestFR10_RerankTimeoutDegrades`: un reranker que tarda más de 1,5 s (tiempo inyectable) deja el orden fusionado y `degraded` contiene `"rerank"`; la respuesta no es un error.
+  - [x] Tras 5 fallos seguidos el cortacircuitos se abre 30 s y no se hacen llamadas (prueba con reloj inyectado).
+  - [x] Sin reranker configurado, pedirlo no falla y `degraded` contiene `"rerank"`.
   - [ ] El formato real de respuesta del reranker elegido se comprueba con una prueba de etiqueta `live` y se anota en docs/open-questions.md.
 - **Verificar:** `go test ./internal/provider -run 'TestRerank' && go test -tags=integration ./... -run 'TestFR10_'`
 - **Fuera de alcance:** reranker local, reordenación por modelo generativo.

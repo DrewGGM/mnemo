@@ -87,6 +87,45 @@ func OpenAICompatibleRecallEmbedder(baseURL, apiKey, model string, dim int) Embe
 	return openAIEmbedder{e: e.WithRetries(1)}
 }
 
+// Reranker scores documents by how well they answer a query, for Recall
+// with WithRerank. Rerank returns one score per document, in the order of
+// docs, higher for a closer one, and must return once ctx is done.
+type Reranker interface {
+	Rerank(ctx context.Context, query string, docs []string) ([]float64, Usage, error)
+}
+
+// HTTPReranker returns a Reranker that calls POST url without retries,
+// within 1.5 s. It speaks mnemo's contract, {query, documents[]} →
+// {scores[]}, or, when the path of url holds "/@cf/" (a Workers AI model
+// such as .../ai/run/@cf/baai/bge-reranker-base), that of Workers AI. url
+// and apiKey follow the rules of the baseURL and apiKey of
+// OpenAICompatibleChat. As neither answer reports tokens, its Usage counts
+// as input the estimated tokens of the query once per document plus those
+// of the documents. If url is invalid, every call returns that error.
+func HTTPReranker(url, apiKey string) Reranker {
+	r, err := provider.NewReranker(url, apiKey)
+	if err != nil {
+		return invalidModel{err: err}
+	}
+	return httpReranker{r: r}
+}
+
+type httpReranker struct {
+	r *provider.Reranker
+}
+
+func (h httpReranker) Rerank(ctx context.Context, query string, docs []string) ([]float64, Usage, error) {
+	scores, u, err := h.r.Rerank(ctx, query, docs)
+	if err != nil {
+		return nil, Usage{}, err
+	}
+	usage := Usage(u)
+	for _, d := range docs {
+		usage.InputTokens += estimateTokens(query) + estimateTokens(d)
+	}
+	return scores, usage, nil
+}
+
 type openAIChat struct {
 	c *provider.Chat
 }
@@ -107,8 +146,8 @@ func (o openAIEmbedder) Embed(ctx context.Context, texts []string) ([][]float32,
 	return vecs, Usage(usage), err
 }
 
-// invalidModel is a ChatModel and an Embedder built from an invalid
-// configuration: it fails every call with the reason.
+// invalidModel is a ChatModel, an Embedder and a Reranker built from an
+// invalid configuration: it fails every call with the reason.
 type invalidModel struct {
 	err error
 	dim int
@@ -122,6 +161,10 @@ func (m invalidModel) Dim() int { return m.dim }
 
 func (m invalidModel) Embed(context.Context, []string) ([][]float32, Usage, error) {
 	return nil, Usage{}, fmt.Errorf("mnemo: invalid embedder: %w", m.err)
+}
+
+func (m invalidModel) Rerank(context.Context, string, []string) ([]float64, Usage, error) {
+	return nil, Usage{}, fmt.Errorf("mnemo: invalid reranker: %w", m.err)
 }
 
 // FakeEmbedder returns a deterministic Embedder that needs no network: each

@@ -20,6 +20,7 @@ func validEnv() map[string]string {
 		"MNEMO_EMBED_MODEL":    "embed-model",
 		"MNEMO_EMBED_DIM":      "1024",
 		"MNEMO_RERANK_URL":     "http://rerank.local",
+		"MNEMO_RERANK_API_KEY": "rerank-key",
 	}
 }
 
@@ -48,6 +49,7 @@ func TestLoad_ReadsEveryVariable(t *testing.T) {
 		EmbedModel:   env["MNEMO_EMBED_MODEL"],
 		EmbedDim:     1024,
 		RerankURL:    env["MNEMO_RERANK_URL"],
+		RerankAPIKey: env["MNEMO_RERANK_API_KEY"],
 
 		DailyExtractionTokens: 5000,
 	}

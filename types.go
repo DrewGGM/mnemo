@@ -44,7 +44,7 @@ type Episode struct {
 	Content    string
 	OccurredAt time.Time
 	// Score is the reciprocal rank fusion score of the episode in Recall
-	// (docs/architecture.md §9).
+	// (docs/architecture.md §9), or its reranker score with WithRerank.
 	Score float64
 }
 
@@ -63,7 +63,8 @@ type Fact struct {
 	// its sources.
 	Trust string
 	// Score is the reciprocal rank fusion score of the fact in Recall
-	// (docs/architecture.md §9), and zero outside it.
+	// (docs/architecture.md §9), or its reranker score with WithRerank, and
+	// zero outside Recall.
 	Score   float64
 	Sources []FactSource
 	// Chain is the other facts of its chain, ordered by validity; only
@@ -113,7 +114,8 @@ type RecallResult struct {
 	// degradation left out.
 	Sources []Source
 	// Degraded names the parts of recall that failed and were skipped:
-	// "vector" when the query could not be embedded.
+	// "vector" when the query could not be embedded, "rerank" when
+	// WithRerank found no reranker or it failed.
 	Degraded []string
 	Usage    RecallUsage
 	Timings  Timings
@@ -122,15 +124,17 @@ type RecallResult struct {
 // RecallUsage is the tokens that the model calls of Recall consumed.
 type RecallUsage struct {
 	EmbeddingTokens int
+	RerankTokens    int
 }
 
 // Timings is the duration of each stage of Recall: embedding the query,
-// searching the candidates, fusing them and assembling the result within
-// the budget.
+// searching the candidates, fusing them, reranking them (zero without a
+// reranker call) and assembling the result within the budget.
 type Timings struct {
 	Embed      time.Duration
 	Candidates time.Duration
 	Fuse       time.Duration
+	Rerank     time.Duration
 	Assemble   time.Duration
 	Total      time.Duration
 }
@@ -173,6 +177,7 @@ type recallOptions struct {
 	sources        []Source
 	asOf           *time.Time
 	includeHistory bool
+	rerank         bool
 }
 
 // Source is a list of candidates that Recall can search.
@@ -211,6 +216,16 @@ func AsOf(t time.Time) RecallOption {
 // those whose validity ended by then.
 func IncludeHistory() RecallOption {
 	return func(o *recallOptions) { o.includeHistory = true }
+}
+
+// WithRerank makes Recall send the first 50 fused facts and the first 50
+// fused episodes to the Reranker of Config, in one call, and return those
+// only, ordered by its scores. Without a Reranker, or if it fails, takes
+// more than 1.5 s or failed the last 5 times in a row (then it is not
+// called for 30 s), Recall keeps the fused order and reports "rerank" in
+// Degraded.
+func WithRerank() RecallOption {
+	return func(o *recallOptions) { o.rerank = true }
 }
 
 // MaxTokens caps the estimated tokens of the returned facts and episodes,

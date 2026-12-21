@@ -9,8 +9,9 @@ import (
 	"testing"
 )
 
-// The live tests call the real providers named by the MNEMO_LLM_* and
-// MNEMO_EMBED_* variables; they cost money and never run in CI:
+// The live tests call the real providers named by the MNEMO_LLM_*,
+// MNEMO_EMBED_* and MNEMO_RERANK_* variables; they cost money and never run
+// in CI:
 //
 //	go test -tags=live ./internal/provider -run TestLive_ -count=1 -v
 func liveEnv(t *testing.T, prefix string) (baseURL, apiKey, model string) {
@@ -60,4 +61,23 @@ func TestLive_EmbedderReturns1024Dimensions(t *testing.T) {
 	// With dim 1024, Embed fails on a vector of any other length, so a nil
 	// error is the dimension check.
 	t.Logf("%d vectors, usage %+v", len(vecs), usage)
+}
+
+func TestLive_RerankerScoresEachDocument(t *testing.T) {
+	url := os.Getenv("MNEMO_RERANK_URL")
+	if url == "" {
+		t.Fatal("MNEMO_RERANK_URL is required by the live tests")
+	}
+	r, err := NewReranker(url, os.Getenv("MNEMO_RERANK_API_KEY"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scores, usage, err := r.Rerank(t.Context(), "Where does Laura work?", []string{"Laura likes green tea.", "Laura works at Acme in Cali."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scores) != 2 || scores[1] <= scores[0] {
+		t.Fatalf("scores %v: want two, the second higher", scores)
+	}
+	t.Logf("scores %v, usage %+v", scores, usage)
 }

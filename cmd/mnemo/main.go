@@ -178,6 +178,10 @@ func runServe(ctx context.Context, getenv func(string) string, logger *slog.Logg
 	if err != nil {
 		return err
 	}
+	reranker, err := newReranker(cfg, logger)
+	if err != nil {
+		return err
+	}
 	// Recall retries the embedder once and writes three times
 	// (docs/quality-baseline.md §4); newEmbedder checked the configuration.
 	var recallEmbedder mnemo.Embedder
@@ -186,7 +190,7 @@ func runServe(ctx context.Context, getenv func(string) string, logger *slog.Logg
 	}
 	metrics := httpapi.NewMetrics()
 	mem, err := mnemo.Open(ctx, pool, mnemo.Config{
-		Chat: chat, Embedder: embedder, RecallEmbedder: recallEmbedder, Logger: logger, Observer: metrics,
+		Chat: chat, Embedder: embedder, RecallEmbedder: recallEmbedder, Reranker: reranker, Logger: logger, Observer: metrics,
 		DailyExtractionTokens: cfg.DailyExtractionTokens,
 	})
 	if err != nil {
@@ -307,6 +311,20 @@ func newChat(cfg config.Config, logger *slog.Logger) (mnemo.ChatModel, error) {
 	}
 	warnPlainHTTP(logger, "MNEMO_LLM_BASE_URL", cfg.ChatBaseURL, cfg.ChatAPIKey)
 	return mnemo.OpenAICompatibleChat(cfg.ChatBaseURL, cfg.ChatAPIKey, cfg.ChatModel), nil
+}
+
+// newReranker returns the reranker of MNEMO_RERANK_URL, or nil, which
+// degrades every recall that asks for one, when it is not set.
+func newReranker(cfg config.Config, logger *slog.Logger) (mnemo.Reranker, error) {
+	if cfg.RerankURL == "" {
+		return nil, nil
+	}
+	// As with the embedder, an invalid configuration stops the process at start.
+	if _, err := provider.NewReranker(cfg.RerankURL, cfg.RerankAPIKey); err != nil {
+		return nil, fmt.Errorf("MNEMO_RERANK_*: %w", err)
+	}
+	warnPlainHTTP(logger, "MNEMO_RERANK_URL", cfg.RerankURL, cfg.RerankAPIKey)
+	return mnemo.HTTPReranker(cfg.RerankURL, cfg.RerankAPIKey), nil
 }
 
 func serve(ctx context.Context, cfg config.Config, deps httpapi.Deps, logger *slog.Logger) error {

@@ -3,14 +3,18 @@
 package mnemo_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/DrewGGM/mnemo"
@@ -59,7 +63,7 @@ func sameSet(got, want []string) bool {
 
 func TestFR9_SourcesToggle(t *testing.T) {
 	mem, s, subject := twoOfEach(t)
-	all := []mnemo.Source{mnemo.SourceFactsVector, mnemo.SourceFactsFTS, mnemo.SourceEpisodesVector, mnemo.SourceEpisodesFTS}
+	all := []mnemo.Source{mnemo.SourceFactsVector, mnemo.SourceFactsFTS, mnemo.SourceFactsGraph, mnemo.SourceEpisodesVector, mnemo.SourceEpisodesFTS}
 	for mask := 1; mask < 1<<len(all); mask++ {
 		var sources []mnemo.Source
 		for i, src := range all {
@@ -79,7 +83,9 @@ func TestFR9_SourcesToggle(t *testing.T) {
 			switch {
 			case slices.Contains(sources, mnemo.SourceFactsVector):
 				facts = []string{zbigniewFact, teaFact}
-			case slices.Contains(sources, mnemo.SourceFactsFTS):
+			case slices.Contains(sources, mnemo.SourceFactsFTS), slices.Contains(sources, mnemo.SourceFactsGraph):
+				// The query names the entity Zbigniew, the subject of
+				// this fact only, and matches its words.
 				facts = []string{zbigniewFact}
 			}
 			switch {
@@ -95,9 +101,9 @@ func TestFR9_SourcesToggle(t *testing.T) {
 				t.Errorf("episodes = %q, want %q", got, eps)
 			}
 			// A fused score is a sum of 1 / (60 + rank), one term per list,
-			// and an item is in at most the two lists of its kind.
+			// and an item is in at most the three lists of facts.
 			for _, f := range res.Facts {
-				if f.Score <= 0 || f.Score > 2.0/61 {
+				if f.Score <= 0 || f.Score > 3.0/61 {
 					t.Errorf("fact %q scores %v, not a reciprocal rank fusion score", f.Statement, f.Score)
 				}
 			}
@@ -107,7 +113,7 @@ func TestFR9_SourcesToggle(t *testing.T) {
 				}
 			}
 			// The item that two sources find is first.
-			if len(facts) == 2 && len(res.Facts) == 2 && slices.Contains(sources, mnemo.SourceFactsFTS) && res.Facts[0].Statement != zbigniewFact {
+			if len(facts) == 2 && len(res.Facts) == 2 && (slices.Contains(sources, mnemo.SourceFactsFTS) || slices.Contains(sources, mnemo.SourceFactsGraph)) && res.Facts[0].Statement != zbigniewFact {
 				t.Errorf("facts = %q, want %q, which both fact sources find, first", statements(res.Facts), zbigniewFact)
 			}
 		})
@@ -187,7 +193,7 @@ func TestFR9_VectorDownDegradesToLexical(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Recall: %v", err)
 	}
-	if !slices.Equal(res.Degraded, []string{"vector"}) || !slices.Equal(res.Sources, []mnemo.Source{mnemo.SourceFactsFTS, mnemo.SourceEpisodesFTS}) {
+	if !slices.Equal(res.Degraded, []string{"vector"}) || !slices.Equal(res.Sources, []mnemo.Source{mnemo.SourceFactsFTS, mnemo.SourceFactsGraph, mnemo.SourceEpisodesFTS}) {
 		t.Errorf("degraded %v, sources %v; want vector and the lexical sources", res.Degraded, res.Sources)
 	}
 	if got := episodeContents(res.Episodes); !slices.Equal(got, []string{target}) {
@@ -195,5 +201,53 @@ func TestFR9_VectorDownDegradesToLexical(t *testing.T) {
 	}
 	if _, err := s.Recall(t.Context(), "where", mnemo.Sources(mnemo.SourceEpisodesVector)); err == nil {
 		t.Error("Recall with only a vector source and the embedder down: no error")
+	}
+}
+
+var entitiesTable = regexp.MustCompile(`\bentities\b`)
+
+// entityQueries counts the statements that name the entities table.
+type entityQueries struct{ n atomic.Int32 }
+
+func (c *entityQueries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if entitiesTable.MatchString(data.SQL) {
+		c.n.Add(1)
+	}
+	return ctx
+}
+
+func (*entityQueries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestFR9_WithoutGraphNoEntityQuery(t *testing.T) {
+	appURL, _ := storetest.IsolatedDB(t)
+	cfg, err := pgxpool.ParseConfig(appURL)
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	counter := &entityQueries{}
+	cfg.ConnConfig.Tracer = counter
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("pgxpool.NewWithConfig: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	mem, err := mnemo.Open(t.Context(), pool, mnemo.Config{Embedder: mnemo.FakeEmbedder(1024)})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	s := mem.Scope(devTenant, newSubject(t))
+	remember(t, s, "s-1", "Laura works at Acme")
+	without := []mnemo.Source{mnemo.SourceFactsVector, mnemo.SourceFactsFTS, mnemo.SourceEpisodesVector, mnemo.SourceEpisodesFTS}
+	if _, err := s.Recall(t.Context(), "where does Laura work", mnemo.Sources(without...)); err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if n := counter.n.Load(); n != 0 {
+		t.Errorf("recall without facts.graph ran %d queries on entities, want 0", n)
+	}
+	if _, err := s.Recall(t.Context(), "where does Laura work"); err != nil {
+		t.Fatalf("Recall: %v", err)
+	}
+	if n := counter.n.Load(); n == 0 {
+		t.Error("recall with every source ran no query on entities; the counter does not see them")
 	}
 }

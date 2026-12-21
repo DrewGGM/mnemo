@@ -35,7 +35,7 @@ const recallRRFK = 60
 
 // recallSources are the sources Recall can search, and searches without the
 // Sources option.
-var recallSources = []Source{SourceFactsVector, SourceFactsFTS, SourceEpisodesVector, SourceEpisodesFTS}
+var recallSources = []Source{SourceFactsVector, SourceFactsFTS, SourceFactsGraph, SourceEpisodesVector, SourceEpisodesFTS}
 
 // The page sizes of Scope.Facts (docs/architecture.md §7).
 const (
@@ -300,6 +300,8 @@ func (s *Scope) search(ctx context.Context, query string, q queryVector, o recal
 			f, err = store.SearchFactsByVector(ctx, s.m.pool, s.scope, q.vec, recallCandidates, history)
 		case SourceFactsFTS:
 			f, err = store.SearchFactsFTS(ctx, s.m.pool, s.scope, query, recallCandidates, history)
+		case SourceFactsGraph:
+			f, err = store.SearchFactsByGraph(ctx, s.m.pool, s.scope, query, recallCandidates, history)
 		case SourceEpisodesVector:
 			e, err = store.SearchEpisodesByVector(ctx, s.m.pool, s.scope, q.vec, recallCandidates)
 		case SourceEpisodesFTS:

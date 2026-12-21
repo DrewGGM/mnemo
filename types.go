@@ -181,10 +181,13 @@ type Source string
 // The sources Recall searches; without the Sources option, all of them. A
 // vector source ranks by cosine similarity to the query's embedding, a
 // full-text one by ts_rank_cd of the query parsed with websearch_to_tsquery
-// and the tenant's text search configuration.
+// and the tenant's text search configuration, and the graph source returns
+// the facts about the entities the query names and one hop further, the
+// most recently confirmed first.
 const (
 	SourceFactsVector    Source = "facts.vector"
 	SourceFactsFTS       Source = "facts.fts"
+	SourceFactsGraph     Source = "facts.graph"
 	SourceEpisodesVector Source = "episodes.vector"
 	SourceEpisodesFTS    Source = "episodes.fts"
 )

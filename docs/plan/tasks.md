@@ -62,7 +62,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - [x] T-019 Resolución integrada: veredicto del modelo y transacción
 - [x] T-020 Consulta con fecha de referencia y línea de tiempo
 - [x] T-021 Fuente léxica y fusión por rango recíproco
-- [ ] T-022 Fuente de grafo
+- [x] T-022 Fuente de grafo
 - [ ] T-023 Reranker con degradación
 - [ ] T-024 Ensamblado del contexto y ausencia de evidencia
 - [ ] T-025 Niveles de confianza, cuarentena y suite de envenenamiento
@@ -516,10 +516,10 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Interfaces:**
   - *Produce:* `store.MatchEntities(tx, query string, limit int) ([][16]byte, error)`; `store.SearchFactsByGraph(tx, entityIDs [][16]byte, hops int, limit int) ([]retrieve.ID, error)`.
 - **Hecho cuando:**
-  - [ ] Las entidades de la consulta se detectan por coincidencia de nombre normalizado, trigramas o texto completo contra `entities`, sin llamar a ningún modelo.
-  - [ ] Dada la entidad "Laura" con los hechos "Laura trabaja en Acme" y "Acme está en Cali", la consulta "¿dónde trabaja Laura?" devuelve por la fuente de grafo ambos hechos: el primero directo y el segundo a un salto.
-  - [ ] El recorrido se limita a un salto adicional y a 40 hechos, ordenados por `last_confirmed_at` descendente.
-  - [ ] Con `sources` sin `facts.graph`, no se ejecuta ninguna consulta contra `entities` (prueba con contador de consultas).
+  - [x] Las entidades de la consulta se detectan por coincidencia de nombre normalizado, trigramas o texto completo contra `entities`, sin llamar a ningún modelo.
+  - [x] Dada la entidad "Laura" con los hechos "Laura trabaja en Acme" y "Acme está en Cali", la consulta "¿dónde trabaja Laura?" devuelve por la fuente de grafo ambos hechos: el primero directo y el segundo a un salto.
+  - [x] El recorrido se limita a un salto adicional y a 40 hechos, ordenados por `last_confirmed_at` descendente.
+  - [x] Con `sources` sin `facts.graph`, no se ejecuta ninguna consulta contra `entities` (prueba con contador de consultas).
 - **Verificar:** `go test -tags=integration ./internal/store -run 'TestGraph_' && go test -tags=integration ./... -run TestFR9_SourcesToggle`
 - **Fuera de alcance:** más de dos saltos, pesos por tipo de relación.
 - **Riesgo → mitigación:** la fuente de grafo no aporta exactitud → es una ablación (A5); si no aporta, se dice en los resultados y la fuente queda desactivada por defecto.
@@ -618,8 +618,8 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-16, FR-17, FR-18 · **Decisión:** ADR-0003, ADR-0007, docs/security-baseline.md TH-13, TH-14, TH-18
 - **Depende de:** T-016, T-019
 - **Leer antes:** docs/security-baseline.md#6-datos-personales-y-supresión · docs/architecture.md#consistencia-e-idempotencia
-- **Tocar solo:** internal/store/migrations/0009_audit.sql, internal/store/purge.go, internal/store/purge_test.go, internal/store/export.go, internal/store/audit.go, internal/httpapi/subjects.go, internal/httpapi/subjects_test.go, mnemo.go
-- **No tocar:** internal/store/migrations/0001_init.sql … 0008_entities.sql
+- **Tocar solo:** internal/store/migrations/0010_audit.sql (0009 es de T-022; open-questions §3, fila T-022), internal/store/purge.go, internal/store/purge_test.go, internal/store/export.go, internal/store/audit.go, internal/httpapi/subjects.go, internal/httpapi/subjects_test.go, mnemo.go
+- **No tocar:** internal/store/migrations/0001_init.sql … 0009_graph.sql
 - **Interfaces:**
   - *Produce:* `(*Scope).Purge(ctx) (mnemo.DeletionReceipt, error)` con `DeletionReceipt{SubjectRef [32]byte; Deleted map[string]int; At time.Time}`; `(*Scope).Retract(ctx, factID [16]byte, reason string) error`; `(*Scope).Export(ctx, w io.Writer) error`; rutas `DELETE /v1/subjects/{subject}`, `POST /v1/facts/{id}/retract`, `GET /v1/subjects/{subject}/export`; tabla `audit_log` con solo `INSERT` para `mnemo_app`.
 - **Hecho cuando:**

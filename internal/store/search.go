@@ -8,10 +8,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// The searches of recall's candidate sources (docs/architecture.md §9).
-// Each one filters by tenant_id = $1 and subject_id = $2, besides the row
-// security of the tenant: TestSearch_EveryQueryFiltersTheSubject reads this
-// file and fails on a query that does not. Ties go by identifier, so the
+// The searches of recall's candidate sources (docs/architecture.md §9);
+// the graph source is in graph.go. Each one filters by tenant_id = $1 and
+// subject_id = $2, besides the row security of the tenant:
+// TestSearch_EveryQueryFiltersTheSubject reads both files and fails on a
+// query that does not. Ties go by identifier, so the
 // same data always gives the same order.
 
 // searchFactStatus keeps the active facts and, with $4, the superseded ones.
@@ -72,21 +73,29 @@ func SearchFactsFTS(ctx context.Context, pool *pgxpool.Pool, s Scope, query stri
 func searchFacts(ctx context.Context, pool *pgxpool.Pool, s Scope, sql string, query any, history bool, limit int) ([]FoundFact, error) {
 	var found []FoundFact
 	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, sql, s.TenantID, s.SubjectID, query, history, limit)
-		if err != nil {
-			return err
-		}
-		found, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (FoundFact, error) {
-			var f FoundFact
-			err := scanFoundFact(row, &f, &f.Score)
-			return f, err
-		})
-		if err != nil || len(found) == 0 {
-			return err
-		}
-		return attachSources(ctx, tx, s, found)
+		var err error
+		found, err = searchFactsIn(ctx, tx, s, sql, query, history, limit)
+		return err
 	})
 	return found, err
+}
+
+// searchFactsIn runs a fact search, whose parameters are the tenant, the
+// subject, query, history and limit, and attaches the sources of its facts.
+func searchFactsIn(ctx context.Context, tx pgx.Tx, s Scope, sql string, query any, history bool, limit int) ([]FoundFact, error) {
+	rows, err := tx.Query(ctx, sql, s.TenantID, s.SubjectID, query, history, limit)
+	if err != nil {
+		return nil, err
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (FoundFact, error) {
+		var f FoundFact
+		err := scanFoundFact(row, &f, &f.Score)
+		return f, err
+	})
+	if err != nil || len(found) == 0 {
+		return found, err
+	}
+	return found, attachSources(ctx, tx, s, found)
 }
 
 // SearchEpisodesByVector returns up to limit episodes of the subject ordered

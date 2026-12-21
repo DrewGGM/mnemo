@@ -50,7 +50,8 @@ type Handler func(ctx context.Context, job store.Job) (Commit, error)
 // Commit stores the outcome of a job in tx, the transaction that marks the
 // job done, and returns the job's result: a job's writes and its state
 // commit together, so a job claimed again after its lease ran out never
-// stores its outcome twice.
+// stores its outcome twice. A failure is recorded as "storing the result
+// failed" unless the Commit names its stage with stageFailed.
 type Commit func(ctx context.Context, tx pgx.Tx) (result any, err error)
 
 // Worker claims jobs and runs them with the handler of their kind.
@@ -210,10 +211,11 @@ func (w *Worker) attempt(ctx context.Context, job store.Job, handle Handler) err
 	}
 	return store.FinishJob(ctx, w.Pool, job, func(tx pgx.Tx) (any, error) {
 		result, err := commit(ctx, tx)
-		if err != nil {
+		var named *stageError
+		if err != nil && !errors.As(err, &named) {
 			return nil, stageFailed("storing the result failed", err)
 		}
-		return result, nil
+		return result, err
 	})
 }
 

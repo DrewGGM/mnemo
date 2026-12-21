@@ -139,22 +139,27 @@ type turnMessage struct {
 	Content    string `json:"content"`
 }
 
+// sessionDateLayout writes the date of a session with its weekday, which
+// the model needs to resolve "last Monday".
+const sessionDateLayout = "2006-01-02 (Monday)"
+
+func encodeMessages(msgs []Message) []turnMessage {
+	out := make([]turnMessage, len(msgs))
+	for i, m := range msgs {
+		out[i] = turnMessage{Seq: m.Seq, Role: m.Role, OccurredAt: m.OccurredAt.UTC().Format(time.RFC3339), Content: m.Content}
+	}
+	return out
+}
+
 // userTurn encodes the window as JSON, so message content cannot forge the
 // structure of the turn.
 func userTurn(w Window) string {
-	encode := func(msgs []Message) []turnMessage {
-		out := make([]turnMessage, len(msgs))
-		for i, m := range msgs {
-			out[i] = turnMessage{Seq: m.Seq, Role: m.Role, OccurredAt: m.OccurredAt.UTC().Format(time.RFC3339), Content: m.Content}
-		}
-		return out
-	}
 	// Marshal cannot fail on strings, ints and slices of them.
 	b, _ := json.Marshal(struct {
 		SessionDate string        `json:"session_date"`
 		Context     []turnMessage `json:"context"`
 		New         []turnMessage `json:"new_messages"`
-	}{w.SessionDate.UTC().Format("2006-01-02 (Monday)"), encode(w.Context), encode(w.New)})
+	}{w.SessionDate.UTC().Format(sessionDateLayout), encodeMessages(w.Context), encodeMessages(w.New)})
 	return string(b)
 }
 

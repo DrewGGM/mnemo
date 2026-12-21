@@ -22,12 +22,11 @@ import (
 // pendingRoutes are in api/openapi.yaml and not served yet, each with the
 // task that serves it. The list is empty when M3 closes (T-031).
 var pendingRoutes = map[string]string{
-	"POST /v1/facts/{id}/retract":             "T-028",
-	"POST /v1/facts/{id}/release":             "T-025",
-	"POST /v1/subjects/{subject}/consolidate": "T-026",
-	"POST /v1/subjects/{subject}/forget":      "T-027",
-	"GET /v1/subjects/{subject}/export":       "T-028",
-	"DELETE /v1/subjects/{subject}":           "T-028",
+	"POST /v1/facts/{id}/retract":        "T-028",
+	"POST /v1/facts/{id}/release":        "T-025",
+	"POST /v1/subjects/{subject}/forget": "T-027",
+	"GET /v1/subjects/{subject}/export":  "T-028",
+	"DELETE /v1/subjects/{subject}":      "T-028",
 }
 
 type openAPIOperation struct {

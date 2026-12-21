@@ -16,18 +16,24 @@ import (
 	"github.com/DrewGGM/mnemo/internal/store/storetest"
 )
 
-// meteredChat answers every call with answer and reports fixed usage.
+// meteredChat answers every call with answer, or with summary a request
+// for a summary, and reports fixed usage.
 type meteredChat struct {
-	answer string
-	mu     sync.Mutex
-	n      int
+	answer  string
+	summary string
+	mu      sync.Mutex
+	n       int
 }
 
-func (c *meteredChat) Complete(context.Context, mnemo.ChatRequest) (mnemo.ChatResponse, error) {
+func (c *meteredChat) Complete(_ context.Context, req mnemo.ChatRequest) (mnemo.ChatResponse, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.n++
-	return mnemo.ChatResponse{Text: c.answer, Usage: mnemo.Usage{InputTokens: 300, OutputTokens: 40, Provider: "fake", Model: "fake-chat"}}, nil
+	text := c.answer
+	if strings.Contains(string(req.JSONSchema), `"summary"`) {
+		text = c.summary
+	}
+	return mnemo.ChatResponse{Text: text, Usage: mnemo.Usage{InputTokens: 300, OutputTokens: 40, Provider: "fake", Model: "fake-chat"}}, nil
 }
 
 func (c *meteredChat) calls() int {

@@ -278,11 +278,21 @@ func newFact(c extract.Candidate, vec []float32, bySeq map[int]store.SessionEpis
 	for _, seq := range c.SourceSeq {
 		e := bySeq[seq]
 		f.Sources = append(f.Sources, e.ID)
-		if e.Trust == "untrusted" || e.Trust == "assistant" && f.Trust == "user" {
-			f.Trust = e.Trust
-		}
+		f.Trust = lowerTrust(f.Trust, e.Trust)
 	}
 	return f
+}
+
+// lowerTrust is the less trusted of a and b: user above assistant above
+// untrusted.
+func lowerTrust(a, b string) string {
+	switch {
+	case a == "untrusted" || b == "untrusted":
+		return "untrusted"
+	case a == "assistant" || b == "assistant":
+		return "assistant"
+	}
+	return "user"
 }
 
 func extractMessages(eps []store.SessionEpisode) []extract.Message {

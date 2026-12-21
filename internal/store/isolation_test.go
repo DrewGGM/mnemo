@@ -391,10 +391,11 @@ func TestAppRole_NotOwnerNoBypass(t *testing.T) {
 	if len(extra) != 0 {
 		t.Errorf("mnemo_app holds table privileges beyond SELECT, INSERT, UPDATE, DELETE: %v", extra)
 	}
-	// Episodes are immutable; the purge gets DELETE when it needs it (T-028).
+	// Episodes are immutable; consolidation deletes those it summarizes
+	// (T-026).
 	if got := queryStrings(t, admin, `SELECT p FROM unnest(array['UPDATE', 'DELETE']) AS p
-		WHERE has_table_privilege('mnemo_app', 'episodes', p)`); len(got) != 0 {
-		t.Errorf("mnemo_app holds %v on episodes, want neither", got)
+		WHERE has_table_privilege('mnemo_app', 'episodes', p)`); !slices.Equal(got, []string{"DELETE"}) {
+		t.Errorf("mnemo_app holds %v on episodes, want DELETE alone", got)
 	}
 	// An embed job fills in a missing embedding, and nothing else of an
 	// episode changes (T-015).

@@ -66,7 +66,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - [x] T-023 Reranker con degradación · parcial (open-questions §3)
 - [x] T-024 Ensamblado del contexto y ausencia de evidencia
 - [ ] T-025 Niveles de confianza, cuarentena y suite de envenenamiento
-- [ ] T-026 Consolidación
+- [x] T-026 Consolidación
 - [ ] T-027 Olvido por decaimiento
 - [ ] T-028 Purga, retractación y exportación
 - [ ] T-029 Servidor MCP completo y transporte HTTP
@@ -588,11 +588,11 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Interfaces:**
   - *Produce:* `policy.MergeGroups(facts []policy.FactVec, threshold float64) [][]policy.ID` (agrupa hechos activos de la misma entidad-sujeto con coseno ≥ umbral); trabajo `consolidate`; `(*Scope).Consolidate(ctx) (mnemo.JobRef, error)`; ruta `POST /v1/subjects/{subject}/consolidate`; clave de política `episode_retention_days` en `subjects.policy`.
 - **Hecho cuando:**
-  - [ ] `TestFR13_MergeKeepsProvenance`: de un grupo de duplicados queda activo el más reciente, con la unión de las procedencias; los demás pasan a `archived` con `superseded_by` apuntándole.
-  - [ ] `MergeGroups` es determinista y no agrupa hechos de entidades-sujeto distintas (propiedad).
-  - [ ] `TestFR14_SummarizeOnlyAfterExtraction`: con `episode_retention_days` definido, los episodios de una sesión más antigua que la ventana se sustituyen por un episodio de rol `summary` solo si ningún trabajo `extract` de ese sujeto y esa sesión (filtro por `tenant_id`, `subject_id` y `payload->>'session_id'`) está `queued`, `running` o `failed`; si no, no se toca nada. Casos de la prueba: trabajo `done`, trabajo `done` ya borrado por la limpieza (se resume), trabajo `failed` (no se resume), y otro sujeto con el mismo `session_id` y su `extract` en `queued` (no impide resumir el del primero) (ADR-0007, decisión 4). Antes de borrar los originales, y en la misma transacción, las filas de `fact_sources` que los citan se reapuntan al episodio `summary` sin tocar su instantánea; tras resumir, cada hecho de la sesión sigue devolviendo en `recall` su procedencia con `session_id`, `seq`, `occurred_at` y `role` de la ronda original (FR-11, ADR-0007, decisión 4).
-  - [ ] Sin `episode_retention_days`, ningún episodio se borra.
-  - [ ] Pedir la consolidación dos veces el mismo día devuelve el mismo trabajo.
+  - [x] `TestFR13_MergeKeepsProvenance`: de un grupo de duplicados queda activo el más reciente, con la unión de las procedencias; los demás pasan a `archived` con `superseded_by` apuntándole.
+  - [x] `MergeGroups` es determinista y no agrupa hechos de entidades-sujeto distintas (propiedad).
+  - [x] `TestFR14_SummarizeOnlyAfterExtraction`: con `episode_retention_days` definido, los episodios de una sesión más antigua que la ventana se sustituyen por un episodio de rol `summary` solo si ningún trabajo `extract` de ese sujeto y esa sesión (filtro por `tenant_id`, `subject_id` y `payload->>'session_id'`) está `queued`, `running` o `failed`; si no, no se toca nada. Casos de la prueba: trabajo `done`, trabajo `done` ya borrado por la limpieza (se resume), trabajo `failed` (no se resume), y otro sujeto con el mismo `session_id` y su `extract` en `queued` (no impide resumir el del primero) (ADR-0007, decisión 4). Antes de borrar los originales, y en la misma transacción, las filas de `fact_sources` que los citan se reapuntan al episodio `summary` sin tocar su instantánea; tras resumir, cada hecho de la sesión sigue devolviendo en `recall` su procedencia con `session_id`, `seq`, `occurred_at` y `role` de la ronda original (FR-11, ADR-0007, decisión 4).
+  - [x] Sin `episode_retention_days`, ningún episodio se borra.
+  - [x] Pedir la consolidación dos veces el mismo día devuelve el mismo trabajo.
 - **Verificar:** `go test ./internal/policy -run 'TestMerge|TestProp_Merge' && go test -tags=integration ./internal/jobs -run 'TestFR13_|TestFR14_'`
 - **Fuera de alcance:** perfil resumido del sujeto, consolidación programada (se lanza por API).
 - **Riesgo → mitigación:** el resumen pierde la evidencia que una pregunta necesitaba → desactivado por defecto; su efecto se mide en la ablación A7.
@@ -618,8 +618,8 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Implementa:** FR-16, FR-17, FR-18 · **Decisión:** ADR-0003, ADR-0007, docs/security-baseline.md TH-13, TH-14, TH-18
 - **Depende de:** T-016, T-019
 - **Leer antes:** docs/security-baseline.md#6-datos-personales-y-supresión · docs/architecture.md#consistencia-e-idempotencia
-- **Tocar solo:** internal/store/migrations/0010_audit.sql (0009 es de T-022; open-questions §3, fila T-022), internal/store/purge.go, internal/store/purge_test.go, internal/store/export.go, internal/store/audit.go, internal/httpapi/subjects.go, internal/httpapi/subjects_test.go, mnemo.go
-- **No tocar:** internal/store/migrations/0001_init.sql … 0009_graph.sql
+- **Tocar solo:** internal/store/migrations/0011_audit.sql (0009 es de T-022 y 0010 de T-026; open-questions §3, filas T-022 y T-026), internal/store/purge.go, internal/store/purge_test.go, internal/store/export.go, internal/store/audit.go, internal/httpapi/subjects.go, internal/httpapi/subjects_test.go, mnemo.go
+- **No tocar:** internal/store/migrations/0001_init.sql … 0010_consolidate.sql
 - **Interfaces:**
   - *Produce:* `(*Scope).Purge(ctx) (mnemo.DeletionReceipt, error)` con `DeletionReceipt{SubjectRef [32]byte; Deleted map[string]int; At time.Time}`; `(*Scope).Retract(ctx, factID [16]byte, reason string) error`; `(*Scope).Export(ctx, w io.Writer) error`; rutas `DELETE /v1/subjects/{subject}`, `POST /v1/facts/{id}/retract`, `GET /v1/subjects/{subject}/export`; tabla `audit_log` con solo `INSERT` para `mnemo_app`.
 - **Hecho cuando:**

@@ -60,12 +60,14 @@ WHERE tenant_id = current_setting('app.tenant_id')::uuid
   AND ($3::text IS NULL OR subject_id = $3)
 GROUP BY 1 ORDER BY 1`
 
-// A day of the quota is a UTC calendar day of the database clock.
+// A day of the quota is a UTC calendar day of the database clock. Session
+// summaries (consolidate) count with extraction: they are model calls that
+// a write asks for too.
 const extractionTodaySQL = `
 SELECT coalesce(sum(input_tokens + output_tokens), 0),
        extract(epoch FROM date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day' - (now() AT TIME ZONE 'UTC'))
 FROM usage_events
-WHERE tenant_id = current_setting('app.tenant_id')::uuid AND operation = 'extract'
+WHERE tenant_id = current_setting('app.tenant_id')::uuid AND operation IN ('extract', 'consolidate')
   AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`
 
 // RecordUsage stores ev in the tenant of its scope.
@@ -100,8 +102,8 @@ func UsageGroups(ctx context.Context, pool *pgxpool.Pool, tenantID [16]byte, sub
 	return groups, nil
 }
 
-// ExtractionTokensToday returns the tokens that the extraction of tenantID
-// consumed in the current UTC day, and how long until the day ends.
+// ExtractionTokensToday returns the tokens that the extraction and the
+// session summaries of tenantID consumed in the current UTC day, and how long until the day ends.
 func ExtractionTokensToday(ctx context.Context, pool *pgxpool.Pool, tenantID [16]byte) (int64, time.Duration, error) {
 	var tokens int64
 	var left float64

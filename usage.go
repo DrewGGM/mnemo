@@ -22,8 +22,8 @@ const quotaReason = "the tenant's daily extraction quota is spent"
 // Its methods are called from several goroutines at once and must not block.
 type Observer interface {
 	// ProviderCall reports a model call made for op (remember, recall,
-	// extract or embed): what it consumed, how long it took, and err if it
-	// failed.
+	// extract, embed or consolidate): what it consumed, how long it took,
+	// and err if it failed.
 	ProviderCall(op string, u Usage, d time.Duration, err error)
 	// Stage reports how long a stage of op took: embed, candidates,
 	// fuse, rerank, assemble or total for recall.

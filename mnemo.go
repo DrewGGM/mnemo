@@ -89,7 +89,7 @@ var ErrConflict = store.ErrConflict
 var ErrIdempotencyConflict = store.ErrIdempotencyConflict
 
 // ErrEpisodeConflict reports a message whose session and seq are stored
-// with another role or content.
+// with another role or content, or were replaced by a summary (FR-14).
 var ErrEpisodeConflict = store.ErrEpisodeConflict
 
 // Config holds the models Memory uses.
@@ -114,9 +114,10 @@ type Config struct {
 	// Observer, if not nil, receives the model calls, the stages of recall
 	// and the jobs' attempts, for metrics.
 	Observer Observer
-	// DailyExtractionTokens caps the tokens that the extraction of one
-	// tenant consumes in a UTC day (TH-12). Past it, writes are stored and
-	// their extraction waits for the next day. Zero or less is no cap.
+	// DailyExtractionTokens caps the tokens that the extraction and the
+	// session summaries of one tenant consume in a UTC day (TH-12). Past it,
+	// writes are stored and their extraction, like consolidation, waits for
+	// the next day. Zero or less is no cap.
 	DailyExtractionTokens int64
 	// EvidenceSimilarity is the cosine similarity to the query that the
 	// nearest vector candidate of Recall must reach to count as evidence

@@ -38,16 +38,16 @@ type Job struct {
 // turns between tenants, until ctx ends; then it waits for the jobs it is
 // running, which see ctx end too, and returns nil. A failed attempt is
 // retried with a growing wait, up to five attempts. Without a ChatModel,
-// extract jobs go back to the queue without spending an attempt, for the
-// worker of a process that has one; so do, until the next UTC day, those of
-// a tenant over its daily extraction tokens. Once a day, starting now, it
+// extract and consolidate jobs go back to the queue without spending an
+// attempt, for the worker of a process that has one; so do, until the next
+// UTC day, those of a tenant over its daily extraction tokens. Once a day, starting now, it
 // also deletes what outlived its retention, over every tenant: ended jobs
 // after 30 days, except failed extract jobs, idempotency keys after 24 hours
 // and usage events after 180 days.
 func (m *Memory) RunWorker(ctx context.Context) error {
 	handlers := map[string]jobs.Handler{"embed": m.embedJob}
 	if m.chat != nil {
-		handlers["extract"] = m.extractJob
+		handlers["extract"], handlers["consolidate"] = m.extractJob, m.consolidateJob
 	}
 	w := jobs.Worker{
 		Pool: m.pool, Handlers: handlers, Logger: m.logger, Concurrency: jobs.DefaultConcurrency,

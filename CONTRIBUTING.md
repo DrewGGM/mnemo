@@ -34,7 +34,7 @@ Variables:
 | `MNEMO_JUDGE_BASE_URL`, `MNEMO_JUDGE_API_KEY`, `MNEMO_JUDGE_MODEL` | Juez del harness, compatible con OpenAI; `MNEMO_JUDGE_MODEL`, si está definida, tiene que ser el modelo `judge` del protocolo | T-009 |
 | `MNEMO_EMBED_DIM` | Debe ser `1024` o el proceso no arranca (ADR-0006) | T-001 |
 | `MNEMO_RERANK_URL`, `MNEMO_RERANK_API_KEY` | Reranker opcional para `recall` con `rerank`: la URL completa de `POST {query, documents[]} → {scores[]}` o de un modelo de Workers AI (`https://api.cloudflare.com/client/v4/accounts/<cuenta>/ai/run/@cf/baai/bge-reranker-base`); la clave va como `Bearer` y puede faltar (T-023) | T-001 |
-| `MNEMO_EXTRACT_DAILY_TOKENS` | Tokens de extracción (entrada y salida) que un inquilino puede consumir por día UTC; por defecto `1000000`, `0` sin tope. Por encima, los episodios se guardan y la extracción espera al día siguiente (TH-12). Una corrida del benchmark con un solo inquilino necesita `0` o un tope mayor que su consumo | T-016 |
+| `MNEMO_EXTRACT_DAILY_TOKENS` | Tokens de extracción y de resúmenes de sesión (entrada y salida, T-026) que un inquilino puede consumir por día UTC; por defecto `1000000`, `0` sin tope. Por encima, los episodios se guardan y la extracción espera al día siguiente (TH-12). Una corrida del benchmark con un solo inquilino necesita `0` o un tope mayor que su consumo | T-016 |
 | `MNEMO_DB_PORT` | Puerto del host en el que Compose publica la base; por defecto `55432` | T-002 |
 | `MNEMO_ADMIN_DB_PASSWORD`, `MNEMO_APP_DB_PASSWORD` | Contraseñas de `mnemo_admin` y `mnemo_app` que lee `deploy/initdb/01-roles.sql` al crear la base; las fijan `docker-compose.yml` y el CI | T-002 |
 | `MNEMO_E2E_BASE_URL` | Servicio contra el que corre `test/e2e`; por defecto `http://127.0.0.1:8080` | T-004 |

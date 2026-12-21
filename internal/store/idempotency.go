@@ -18,7 +18,7 @@ var (
 	// a request with another body used in the last 24 hours.
 	ErrIdempotencyConflict = fmt.Errorf("%w: idempotency key used with another request", ErrConflict)
 	// ErrEpisodeConflict reports a (session_id, seq) that is stored with
-	// another role or content.
+	// another role or content, or that a summary replaced (T-026).
 	ErrEpisodeConflict = fmt.Errorf("%w: episode stored with another role or content", ErrConflict)
 	// ErrSeqGap reports a first seq beyond the one after the session's last
 	// episode.
@@ -26,7 +26,8 @@ var (
 )
 
 // errSeqHole reports stored seqs of a session that are not consecutive,
-// which no write produces.
+// which no write produces: only a summary (T-026) replaces the episodes
+// before it, and storedPrefix refuses those seqs first.
 var errSeqHole = errors.New("the stored seqs of the session have a gap")
 
 // Write is a batch of messages of one session to store.
@@ -63,6 +64,11 @@ const storedSQL = `
 SELECT seq, id, role, content FROM episodes
 WHERE tenant_id = $1 AND subject_id = $2 AND session_id = $3 AND seq BETWEEN $4 AND $5
 ORDER BY seq`
+
+// The last summary of a session replaced every episode before it.
+const summarizedThroughSQL = `
+SELECT coalesce(max(seq), 0) FROM episodes
+WHERE tenant_id = $1 AND subject_id = $2 AND session_id = $3 AND role = 'summary'`
 
 const rememberKeySQL = `
 INSERT INTO idempotency_keys (tenant_id, subject_id, key, request_hash, episode_ids, job_id)
@@ -188,8 +194,9 @@ func writeNew(ctx context.Context, tx pgx.Tx, s Scope, w Write, last int) (Writt
 		return Written{}, ErrSeqGap
 	}
 	var out Written
-	// Seqs run from 1 without gaps in a session, so the stored episodes of
-	// the batch are a prefix of it and the rest starts right after last.
+	// Seqs run from 1 without gaps in a session after its last summary, so
+	// the stored episodes of the batch are a prefix of it and the rest
+	// starts right after last.
 	if first <= last {
 		upto := min(last, first+len(w.Episodes)-1)
 		ids, err := storedPrefix(ctx, tx, s, w, first, upto)
@@ -208,8 +215,16 @@ func writeNew(ctx context.Context, tx pgx.Tx, s Scope, w Write, last int) (Writt
 }
 
 // storedPrefix returns the stored episodes of w from seq first to upto, which
-// must be consecutive from first and match w in role and content.
+// must be consecutive from first and match w in role and content; a first
+// seq that a summary replaced conflicts.
 func storedPrefix(ctx context.Context, tx pgx.Tx, s Scope, w Write, first, upto int) ([][16]byte, error) {
+	var through int
+	if err := tx.QueryRow(ctx, summarizedThroughSQL, s.TenantID, s.SubjectID, w.SessionID).Scan(&through); err != nil {
+		return nil, err
+	}
+	if first <= through {
+		return nil, fmt.Errorf("%w: seq %d is summarized", ErrEpisodeConflict, first)
+	}
 	rows, err := tx.Query(ctx, storedSQL, s.TenantID, s.SubjectID, w.SessionID, first, upto)
 	if err != nil {
 		return nil, err

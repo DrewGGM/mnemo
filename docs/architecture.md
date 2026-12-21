@@ -330,7 +330,7 @@ jobs(id uuid pk, tenant_id, subject_id text not null,
 usage_events(id bigint identity pk, tenant_id, subject_id text null, operation text, provider text,
              model text, input_tokens int, output_tokens int, duration_ms int, job_id uuid null, created_at)
              -- una fila por llamada a un modelo, en su propia transacción (T-016); operation es
-             -- remember, recall, extract o embed
+             -- remember, recall, extract, embed o consolidate
 
 idempotency_keys(tenant_id, key text, subject_id text not null, request_hash bytea,
                  episode_ids uuid[], created_at, primary key (tenant_id, subject_id, key))
@@ -369,7 +369,7 @@ Consistencia fuerte dentro de PostgreSQL; nada eventual salvo la extracción, qu
 
 Cada elemento de acumulación tiene su reciclaje: `idempotency_keys` (24 h), `jobs` terminados (30 días, salvo los `extract` en `failed`, que retira la purga), `usage_events` (180 días), los tres con una limpieza diaria del trabajador por `mnemo_cleanup()`, que corre al arrancar `RunWorker` y luego cada 24 h, como tarea periódica y no como fila de `jobs` (T-016).
 
-Cuota de extracción (TH-12, T-016): `Config.DailyExtractionTokens` (en el servicio, `MNEMO_EXTRACT_DAILY_TOKENS`, 1.000.000 por defecto, `0` sin tope) limita las tokens de entrada y salida que las llamadas `extract` de un inquilino suman en `usage_events` durante un día UTC del reloj de la base. Por encima, `POST /v1/episodes` guarda los episodios, encola el trabajo y responde 202 con `extraction_postponed: true` sin esperar aunque lleve `?wait=true`; el trabajador devuelve el trabajo a la cola hasta el día siguiente sin gastar intento (`jobs.Postpone`), con el motivo en su `error`. La cuota se comprueba antes de cada extracción, así que un lote puede pasarla por lo que consuma él mismo.
+Cuota de extracción (TH-12, T-016): `Config.DailyExtractionTokens` (en el servicio, `MNEMO_EXTRACT_DAILY_TOKENS`, 1.000.000 por defecto, `0` sin tope) limita las tokens de entrada y salida que las llamadas `extract` y `consolidate` (resúmenes de sesión, T-026) de un inquilino suman en `usage_events` durante un día UTC del reloj de la base. Por encima, `POST /v1/episodes` guarda los episodios, encola el trabajo y responde 202 con `extraction_postponed: true` sin esperar aunque lleve `?wait=true`; el trabajador devuelve el trabajo a la cola hasta el día siguiente sin gastar intento (`jobs.Postpone`), con el motivo en su `error`. La cuota se comprueba antes de cada extracción, así que un lote puede pasarla por lo que consuma él mismo.
 
 ### Migraciones
 
@@ -538,7 +538,7 @@ prompt := system + "\n" + r.Context
 
 **Decaimiento.** `score = importance × 0,5^(edad_días / 90) × (1 + ln(1 + access_count))`. Se archiva si `score < 0,05` y la última confirmación tiene más de 30 días. Valores iniciales; la ablación A8 los varía.
 
-**Consolidación.** Grupos de hechos activos del mismo sujeto y entidad-sujeto con similitud coseno ≥ 0,92 → se conserva el más reciente, hereda las procedencias (unión de las filas de `fact_sources`) y los demás pasan a `archived` con `superseded_by` apuntándole (no a `superseded`: no dejaron de ser ciertos, solo sobran, y no deben aparecer como historia). Resumen de sesión: una llamada al modelo por sesión fuera de la ventana de retención; se guarda como episodio de rol `summary`, las filas de `fact_sources` de los originales se reapuntan a él y se borran los originales, todo en una transacción y solo si ningún trabajo `extract` de la sesión está `queued`, `running` o `failed` (un `done` ya retirado por la limpieza cuenta como terminado; ADR-0007, decisión 4).
+**Consolidación.** Grupos de hechos activos del mismo sujeto y entidad-sujeto con similitud coseno ≥ 0,92 → se conserva el más reciente, hereda las procedencias (unión de las filas de `fact_sources`) y los demás pasan a `archived` con `superseded_by` apuntándole (no a `superseded`: no dejaron de ser ciertos, solo sobran, y no deben aparecer como historia). Resumen de sesión: una llamada al modelo por sesión fuera de la ventana de retención; se guarda como episodio de rol `summary`, las filas de `fact_sources` de los originales se reapuntan a él y se borran los originales, todo en una transacción y solo si ningún trabajo `extract` de la sesión está `queued`, `running` o `failed` (un `done` ya retirado por la limpieza cuenta como terminado; ADR-0007, decisión 4). Solo se agrupan hechos de la misma confianza, para que un duplicado `untrusted` no archive uno `user`. Una sesión es antigua cuando su último episodio ocurrió y se guardó hace más de `episode_retention_days` (de `subjects.policy`); el trabajo diario `consolidate` fusiona bajo `LockSubject` y encola un trabajo `consolidate` por sesión antigua (clave `summary:<id del trabajo diario>:<sesión>`), cada uno con su llamada, su intento y su límite de tiempo, salvo para una sesión con un resumen en cola o en curso, o que falló sobre los mismos episodios. El resumen ocupa el último `seq` de la sesión (escribir uno igual o anterior responde 409 `EPISODE_CONFLICT`), con la confianza más baja de lo que resume y el `occurred_at` de su último episodio; si la sesión cambió desde que se encoló, no se resume (T-026).
 
 ## 10. Lo que deliberadamente no se construye todavía
 

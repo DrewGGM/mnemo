@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,13 +154,34 @@ func (zeroEmbedder) Embed(_ context.Context, texts []string) ([][]float32, mnemo
 	return vecs, mnemo.Usage{}, nil
 }
 
+// The recall embedder retries once where OpenAICompatibleEmbedder retries
+// three times, so a provider that is down degrades recall quickly.
+func TestOpenAICompatibleRecallEmbedder_RetriesOnce(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		new  func(baseURL, apiKey, model string, dim int) mnemo.Embedder
+		want int32
+	}{{"recall", mnemo.OpenAICompatibleRecallEmbedder, 2}, {"writes", mnemo.OpenAICompatibleEmbedder, 4}} {
+		var requests atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+		}))
+		_, _, err := c.new(srv.URL, "", "m", 1024).Embed(t.Context(), []string{"where"})
+		srv.Close()
+		if err == nil || requests.Load() != c.want {
+			t.Errorf("%s: %d requests and error %v, want %d requests and an error", c.name, requests.Load(), err, c.want)
+		}
+	}
+}
+
 // A zero vector has no cosine distance, so it must fail before storage.
 func TestRecall_RejectsZeroVector(t *testing.T) {
 	mem, err := mnemo.Open(t.Context(), unreachablePool(t), mnemo.Config{Embedder: zeroEmbedder{}})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	_, err = mem.Scope([16]byte{15: 1}, "s").Recall(t.Context(), "where")
+	_, err = mem.Scope([16]byte{15: 1}, "s").Recall(t.Context(), "where", mnemo.Sources(mnemo.SourceEpisodesVector))
 	if err == nil || !strings.Contains(err.Error(), "all zeros") {
 		t.Errorf("Recall with a zero query vector = %v, want an embed error", err)
 	}

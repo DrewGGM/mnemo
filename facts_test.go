@@ -282,7 +282,8 @@ func TestFacts_RecallRejectsUnsupportedSources(t *testing.T) {
 	s := openMemory(t).Scope(devTenant, newSubject(t))
 	for name, opt := range map[string]mnemo.RecallOption{
 		"empty":         mnemo.Sources(),
-		"not available": mnemo.Sources(mnemo.SourceFactsVector, "facts.fts"),
+		"not available": mnemo.Sources(mnemo.SourceFactsVector, "facts.graph"),
+		"repeated":      mnemo.Sources(mnemo.SourceFactsFTS, mnemo.SourceEpisodesFTS, mnemo.SourceFactsFTS),
 	} {
 		if _, err := s.Recall(t.Context(), "Medellin", opt); !errors.Is(err, mnemo.ErrInvalidInput) {
 			t.Errorf("%s: Recall = %v, want ErrInvalidInput", name, err)

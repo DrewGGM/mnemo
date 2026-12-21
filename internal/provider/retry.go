@@ -35,6 +35,8 @@ type endpoint struct {
 	// timeout bounds the whole call, retries and waits included, so the
 	// latency a caller sees has a ceiling.
 	timeout time.Duration
+	// retries is how many times a failed attempt is repeated.
+	retries int
 	wait    func(ctx context.Context, d time.Duration) error
 }
 
@@ -53,6 +55,7 @@ func newEndpoint(baseURL, path, apiKey, model string, timeout time.Duration) (en
 		provider: u.Hostname(),
 		client:   &http.Client{CheckRedirect: noRedirects},
 		timeout:  timeout,
+		retries:  maxRetries,
 		wait:     sleep,
 	}, nil
 }
@@ -82,7 +85,7 @@ func checkBaseURL(raw string) (*url.URL, error) {
 }
 
 // post sends body and decodes a 200 answer into out, retrying 429, 5xx and
-// network errors up to maxRetries times with growing waits.
+// network errors up to e.retries times with growing waits.
 func (e endpoint) post(ctx context.Context, op string, body, out any) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -95,7 +98,7 @@ func (e endpoint) post(ctx context.Context, op string, body, out any) error {
 		if err == nil {
 			return nil
 		}
-		if retry && attempt < maxRetries {
+		if retry && attempt < e.retries {
 			werr := e.wait(callCtx, backoff(attempt))
 			if werr == nil {
 				continue

@@ -30,6 +30,13 @@ const (
 	defaultMaxTokens = 1500
 )
 
+// recallRRFK is the k of reciprocal rank fusion (docs/architecture.md §9).
+const recallRRFK = 60
+
+// recallSources are the sources Recall can search, and searches without the
+// Sources option.
+var recallSources = []Source{SourceFactsVector, SourceFactsFTS, SourceEpisodesVector, SourceEpisodesFTS}
+
 // The page sizes of Scope.Facts (docs/architecture.md §7).
 const (
 	defaultFactsPage = 50
@@ -80,6 +87,11 @@ type Config struct {
 	// Embedder embeds episodes, facts and queries. Required; its Dim must
 	// be 1024.
 	Embedder Embedder
+	// RecallEmbedder, if not nil, embeds the queries of Recall instead of
+	// Embedder: the same model with fewer retries, such as
+	// OpenAICompatibleRecallEmbedder, so that a provider that is down
+	// degrades recall quickly instead of slowing it. Its Dim must be 1024.
+	RecallEmbedder Embedder
 	// Logger records what a caller does not see: the failed attempts of
 	// jobs, the writes stored without embeddings, the model calls whose
 	// usage could not be stored and the daily cleanup. Nil discards it.
@@ -98,6 +110,7 @@ type Memory struct {
 	pool                  *pgxpool.Pool
 	chat                  ChatModel
 	embedder              Embedder
+	recallEmbedder        Embedder
 	logger                *slog.Logger
 	observer              Observer
 	dailyExtractionTokens int64
@@ -115,15 +128,21 @@ func Open(_ context.Context, pool *pgxpool.Pool, cfg Config) (*Memory, error) {
 	if cfg.Embedder == nil {
 		return nil, errors.New("mnemo: Config.Embedder is required")
 	}
-	if dim := cfg.Embedder.Dim(); dim != embedDim {
-		return nil, fmt.Errorf("mnemo: embedder dimension is %d, the schema needs %d", dim, embedDim)
+	recallEmbedder := cfg.RecallEmbedder
+	if recallEmbedder == nil {
+		recallEmbedder = cfg.Embedder
+	}
+	for _, e := range []Embedder{cfg.Embedder, recallEmbedder} {
+		if dim := e.Dim(); dim != embedDim {
+			return nil, fmt.Errorf("mnemo: embedder dimension is %d, the schema needs %d", dim, embedDim)
+		}
 	}
 	logger := cfg.Logger
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
 	return &Memory{
-		pool: pool, chat: cfg.Chat, embedder: cfg.Embedder, logger: logger,
+		pool: pool, chat: cfg.Chat, embedder: cfg.Embedder, recallEmbedder: recallEmbedder, logger: logger,
 		observer: cfg.Observer, dailyExtractionTokens: cfg.DailyExtractionTokens,
 	}, nil
 }
@@ -179,62 +198,148 @@ func trustOf(role string) string {
 	return "untrusted"
 }
 
-// Recall returns the subject's active facts (with IncludeHistory also the
-// superseded ones, and with AsOf those valid then) and its episodes, each ordered by cosine similarity to query, most
-// similar first, up to the token budget, with the tokens it consumed and how
-// long each stage took.
+// Recall searches the sources of the subject's memory for query and fuses
+// what they find by reciprocal rank (docs/architecture.md §9): the facts,
+// active ones (with IncludeHistory also superseded ones, and with AsOf
+// those valid then), and the episodes, each from the highest fused score
+// down, up to the token budget, with the sources searched, the tokens it
+// consumed and how long each stage took. If the query cannot be embedded
+// and a lexical source is searched, Recall goes on without the vector
+// sources and reports "vector" in Degraded.
 func (s *Scope) Recall(ctx context.Context, query string, opts ...RecallOption) (RecallResult, error) {
-	o := recallOptions{maxTokens: defaultMaxTokens}
+	o := recallOptions{maxTokens: defaultMaxTokens, sources: recallSources}
 	for _, opt := range opts {
 		opt(&o)
 	}
 	if err := s.validateRecall(query, o); err != nil {
 		return RecallResult{}, err
 	}
-	c := call{scope: s.scope, op: "recall"}
 	start := time.Now()
-	vecs, u, d, err := s.m.embedNow(ctx, []string{query})
-	if err != nil {
-		s.m.charge(ctx, c, u, d, err)
-		return RecallResult{}, err
+	q := s.embedQuery(ctx, query, o.sources)
+	if q.err != nil {
+		return RecallResult{}, q.err
 	}
 	embedded := time.Now()
-	facts, eps, err := s.candidates(ctx, vecs[0], o)
+	factLists, episodeLists, err := s.search(ctx, query, q, o)
 	if err != nil {
 		return RecallResult{}, err
 	}
 	searched := time.Now()
+	facts := fuse(factLists, func(f store.FoundFact) [16]byte { return f.ID }, func(f *store.FoundFact, sc float64) { f.Score = sc })
+	eps := fuse(episodeLists, func(e store.FoundEpisode) [16]byte { return e.ID }, func(e *store.FoundEpisode, sc float64) { e.Score = sc })
+	fused := time.Now()
 	res := withinBudget(facts, eps, o.maxTokens)
 	end := time.Now()
-	res.Usage = RecallUsage{EmbeddingTokens: u.InputTokens}
-	res.Timings = Timings{Embed: embedded.Sub(start), Candidates: searched.Sub(embedded), Assemble: end.Sub(searched), Total: end.Sub(start)}
+	res.Sources, res.Degraded = q.sources, q.degraded
+	res.Usage = RecallUsage{EmbeddingTokens: q.usage.InputTokens}
+	res.Timings = Timings{
+		Embed: embedded.Sub(start), Candidates: searched.Sub(embedded), Fuse: fused.Sub(searched),
+		Assemble: end.Sub(fused), Total: end.Sub(start),
+	}
 	// Recorded after the stages are timed, so the record is in none of them.
-	s.m.charge(ctx, c, u, d, nil)
+	if q.vec != nil {
+		s.m.charge(ctx, call{scope: s.scope, op: "recall"}, q.usage, q.took, nil)
+	}
 	s.m.observeRecall(res.Timings)
 	return res, nil
 }
 
-// candidates searches the sources of o for the facts and episodes closest to
-// vec.
-func (s *Scope) candidates(ctx context.Context, vec []float32, o recallOptions) ([]store.FoundFact, []store.FoundEpisode, error) {
-	var facts []store.FoundFact
-	var eps []store.FoundEpisode
-	var err error
-	if o.searches(SourceFactsVector) {
-		history := o.asOf != nil || o.includeHistory
-		if facts, err = store.SearchFactsByVector(ctx, s.m.pool, s.scope, vec, recallCandidates, history); err != nil {
-			return nil, nil, err
-		}
-		if o.asOf != nil {
-			facts = validAt(facts, *o.asOf, o.includeHistory)
-		}
+// queryVector is the embedding of a recall's query and the sources the
+// recall searches with it.
+type queryVector struct {
+	// vec is nil when no vector source is searched.
+	vec      []float32
+	usage    Usage
+	took     time.Duration
+	sources  []Source
+	degraded []string
+	err      error
+}
+
+func isVector(src Source) bool {
+	return src == SourceFactsVector || src == SourceEpisodesVector
+}
+
+// embedQuery embeds query if sources has a vector source. A failure is
+// recorded and leaves the lexical sources, or is the error if there are none
+// (docs/quality-baseline.md §4).
+func (s *Scope) embedQuery(ctx context.Context, query string, sources []Source) queryVector {
+	q := queryVector{sources: slices.Clone(sources)}
+	if !slices.ContainsFunc(sources, isVector) {
+		return q
 	}
-	if o.searches(SourceEpisodesVector) {
-		if eps, err = store.SearchEpisodesByVector(ctx, s.m.pool, s.scope, vec, recallCandidates); err != nil {
+	vecs, u, d, err := s.m.embedNow(ctx, s.m.recallEmbedder, []string{query})
+	if err == nil {
+		q.vec, q.usage, q.took = vecs[0], u, d
+		return q
+	}
+	s.m.charge(ctx, call{scope: s.scope, op: "recall"}, u, d, err)
+	q.sources = slices.DeleteFunc(q.sources, isVector)
+	if len(q.sources) == 0 {
+		q.err = err
+		return q
+	}
+	s.m.logger.Warn("recall searches without vectors: the query could not be embedded", "error", err)
+	q.degraded = []string{"vector"}
+	return q
+}
+
+// search runs the searches of q.sources and returns one ranked list per
+// source of facts and per source of episodes. With AsOf, the facts that
+// were not valid then leave each list before it is fused.
+func (s *Scope) search(ctx context.Context, query string, q queryVector, o recallOptions) ([][]store.FoundFact, [][]store.FoundEpisode, error) {
+	history := o.asOf != nil || o.includeHistory
+	var facts [][]store.FoundFact
+	var eps [][]store.FoundEpisode
+	for _, src := range q.sources {
+		var f []store.FoundFact
+		var e []store.FoundEpisode
+		var err error
+		switch src {
+		case SourceFactsVector:
+			f, err = store.SearchFactsByVector(ctx, s.m.pool, s.scope, q.vec, recallCandidates, history)
+		case SourceFactsFTS:
+			f, err = store.SearchFactsFTS(ctx, s.m.pool, s.scope, query, recallCandidates, history)
+		case SourceEpisodesVector:
+			e, err = store.SearchEpisodesByVector(ctx, s.m.pool, s.scope, q.vec, recallCandidates)
+		case SourceEpisodesFTS:
+			e, err = store.SearchEpisodesFTS(ctx, s.m.pool, s.scope, query, recallCandidates)
+		}
+		if err != nil {
 			return nil, nil, err
+		}
+		if o.asOf != nil && f != nil {
+			f = validAt(f, *o.asOf, o.includeHistory)
+		}
+		if f != nil {
+			facts = append(facts, f)
+		}
+		if e != nil {
+			eps = append(eps, e)
 		}
 	}
 	return facts, eps, nil
+}
+
+// fuse orders the items of lists by retrieve.FuseRRF, with the fused score
+// in place of each item's own.
+func fuse[T any](lists [][]T, id func(T) [16]byte, setScore func(*T, float64)) []T {
+	ids := make([][]retrieve.ID, len(lists))
+	byID := map[retrieve.ID]T{}
+	for i, list := range lists {
+		for _, item := range list {
+			k := retrieve.ID(id(item))
+			ids[i] = append(ids[i], k)
+			byID[k] = item
+		}
+	}
+	scored := retrieve.FuseRRF(ids, recallRRFK)
+	out := make([]T, len(scored))
+	for i, sc := range scored {
+		out[i] = byID[sc.ID]
+		setScore(&out[i], sc.Score)
+	}
+	return out
 }
 
 // validAt keeps, in their order, the facts that retrieve.FilterAsOf keeps.
@@ -336,6 +441,7 @@ func (m *Memory) observeRecall(t Timings) {
 	}
 	m.observer.Stage("recall", "embed", t.Embed)
 	m.observer.Stage("recall", "candidates", t.Candidates)
+	m.observer.Stage("recall", "fuse", t.Fuse)
 	m.observer.Stage("recall", "assemble", t.Assemble)
 	m.observer.Stage("recall", "total", t.Total)
 }
@@ -349,19 +455,18 @@ func (s *Scope) validateRecall(query string, o recallOptions) error {
 		return fmt.Errorf("%w: query is empty", ErrInvalidInput)
 	case o.maxTokens < 1:
 		return fmt.Errorf("%w: max_tokens must be positive", ErrInvalidInput)
-	case o.sourcesSet && len(o.sources) == 0:
+	case len(o.sources) == 0:
 		return fmt.Errorf("%w: sources is empty", ErrInvalidInput)
 	}
-	for _, src := range o.sources {
-		if src != SourceFactsVector && src != SourceEpisodesVector {
+	for i, src := range o.sources {
+		if !slices.Contains(recallSources, src) {
 			return fmt.Errorf("%w: sources: %q is not supported", ErrInvalidInput, src)
+		}
+		if slices.Contains(o.sources[:i], src) {
+			return fmt.Errorf("%w: sources: %q is repeated", ErrInvalidInput, src)
 		}
 	}
 	return nil
-}
-
-func (o recallOptions) searches(src Source) bool {
-	return !o.sourcesSet || slices.Contains(o.sources, src)
 }
 
 // withinBudget keeps facts and then episodes, in order, while their

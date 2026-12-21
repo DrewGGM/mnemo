@@ -169,7 +169,7 @@ func TestFR23_RecallResponseHasStageTimings(t *testing.T) {
 	if err := json.Unmarshal(recallResponse(t)["timings_ms"], &timings); err != nil {
 		t.Fatalf("timings_ms: %v", err)
 	}
-	for _, stage := range []string{"embed", "candidates", "assemble", "total"} {
+	for _, stage := range []string{"embed", "candidates", "fuse", "assemble", "total"} {
 		if v, ok := timings[stage]; !ok || v < 0 {
 			t.Errorf("timings_ms[%s] = %d, %v; want a duration", stage, v, ok)
 		}

@@ -61,7 +61,7 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - [x] T-018 Núcleo puro de resolución de conflictos
 - [x] T-019 Resolución integrada: veredicto del modelo y transacción
 - [x] T-020 Consulta con fecha de referencia y línea de tiempo
-- [ ] T-021 Fuente léxica y fusión por rango recíproco
+- [x] T-021 Fuente léxica y fusión por rango recíproco
 - [ ] T-022 Fuente de grafo
 - [ ] T-023 Reranker con degradación
 - [ ] T-024 Ensamblado del contexto y ausencia de evidencia
@@ -498,11 +498,11 @@ Las listas "Tocar solo", dependencias y criterios de este archivo ya incorporan 
 - **Interfaces:**
   - *Produce:* `retrieve.FuseRRF(lists [][]retrieve.ID, k int) []retrieve.Scored`; `store.SearchEpisodesFTS`, `store.SearchFactsFTS`, `store.SearchEpisodesByVector`, `store.SearchFactsByVector`, todas con límite 40 y filtradas por `(tenant_id, subject_id)`; tipo `mnemo.Source` con constantes `SourceFactsVector`, `SourceFactsFTS`, `SourceFactsGraph`, `SourceEpisodesVector`, `SourceEpisodesFTS`; opción `mnemo.Sources(...mnemo.Source)`.
 - **Hecho cuando:**
-  - [ ] `FuseRRF` calcula `Σ 1/(k + rango)` con k = 60; propiedades: invariante al orden de las listas; un documento presente en más listas nunca puntúa menos que el mismo en un subconjunto de ellas; los empates se resuelven por identificador, de forma determinista.
-  - [ ] Las búsquedas léxicas usan `websearch_to_tsquery` con la configuración de texto completo del inquilino y `ts_rank_cd`.
-  - [ ] `TestFR9_SourcesToggle`: con cada combinación de fuentes, la respuesta solo contiene elementos de las fuentes pedidas e informa cuáles se usaron.
-  - [ ] Una consulta con un nombre propio poco frecuente que la fuente vectorial falsa no encuentra sí aparece con la fuente léxica.
-  - [ ] Una prueba inspecciona el SQL de `internal/store/search.go` y falla si alguna consulta vectorial no filtra por `tenant_id` y `subject_id`.
+  - [x] `FuseRRF` calcula `Σ 1/(k + rango)` con k = 60; propiedades: invariante al orden de las listas; un documento presente en más listas nunca puntúa menos que el mismo en un subconjunto de ellas; los empates se resuelven por identificador, de forma determinista.
+  - [x] Las búsquedas léxicas usan `websearch_to_tsquery` con la configuración de texto completo del inquilino y `ts_rank_cd`.
+  - [x] `TestFR9_SourcesToggle`: con cada combinación de fuentes, la respuesta solo contiene elementos de las fuentes pedidas e informa cuáles se usaron.
+  - [x] Una consulta con un nombre propio poco frecuente que la fuente vectorial falsa no encuentra sí aparece con la fuente léxica.
+  - [x] Una prueba inspecciona el SQL de `internal/store/search.go` y falla si alguna consulta vectorial no filtra por `tenant_id` y `subject_id`.
 - **Verificar:** `go test ./internal/retrieve -run 'TestFuse|TestProp_Fuse' -count=1 && go test -tags=integration ./... -run 'TestFR9_SourcesToggle|TestSearch_'`
 - **Fuera de alcance:** BM25 real (deuda D-1), índice ANN (deuda D-2).
 - **Riesgo → mitigación:** `ts_rank_cd` ordena mal textos cortos → la fusión usa solo rangos, no puntuaciones, así que la escala no importa; la calidad se mide en la ablación A2.

@@ -235,6 +235,26 @@ func TestPost_RetriesRetryableStatus(t *testing.T) {
 	}
 }
 
+func TestEmbedder_WithRetriesRepeatsAtMostN(t *testing.T) {
+	api := newFakeAPI(t, "/embeddings", answer{http.StatusServiceUnavailable, "busy"})
+	e, err := NewEmbedder(api.srv.URL, testKey, testModel, testDim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	once := e.WithRetries(1)
+	var waits []time.Duration
+	recordWaits(&waits)(&once.ep)
+	if _, _, err := once.Embed(t.Context(), []string{"hello"}); err == nil {
+		t.Fatal("got no error after every attempt failed")
+	}
+	if n := api.requests.Load(); n != 2 || len(waits) != 1 {
+		t.Errorf("made %d requests after %d waits, want 2 after 1", n, len(waits))
+	}
+	if e.ep.retries != maxRetries {
+		t.Errorf("WithRetries changed the original embedder to %d retries", e.ep.retries)
+	}
+}
+
 func TestPost_SucceedsAfterRetry(t *testing.T) {
 	for _, tg := range targets {
 		t.Run(tg.name, func(t *testing.T) {

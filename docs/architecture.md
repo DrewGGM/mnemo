@@ -471,6 +471,7 @@ func Open(ctx context.Context, pool *pgxpool.Pool, cfg Config) (*Memory, error)
 type Config struct {
     Chat      ChatModel   // obligatorio para extraer; nil = solo memoria episódica
     Embedder  Embedder    // obligatorio
+    RecallEmbedder Embedder // opcional: embebe las consultas de recall, con menos reintentos; nil = Embedder
     Reranker  Reranker    // opcional
     Logger    *slog.Logger
     Observer  Observer    // opcional: recibe llamadas a modelos, etapas de recall e intentos de trabajos
@@ -480,7 +481,7 @@ type Config struct {
 // Observer recibe lo que mide la memoria (T-016); el servicio lo conecta a /metrics.
 type Observer interface {
     ProviderCall(op string, u Usage, d time.Duration, err error)
-    Stage(op, stage string, d time.Duration)   // recall: embed, candidates, assemble, total
+    Stage(op, stage string, d time.Duration)   // recall: embed, candidates, fuse, assemble, total
     Job(kind, outcome string, d time.Duration) // done, error, postponed, lease_lost
 }
 
@@ -510,7 +511,7 @@ type Embedder  interface { Embed(ctx context.Context, texts []string) ([][]float
 type Reranker  interface { Rerank(ctx context.Context, query string, docs []string) ([]float64, Usage, error) }
 ```
 
-`uuid` es `[16]byte` (el tipo de `pgx/pgtype`), para no añadir una dependencia. El paquete entrega adaptadores listos: `mnemo.OpenAICompatibleChat(baseURL, key, model)`, `mnemo.OpenAICompatibleEmbedder(baseURL, key, model, dim)`, `mnemo.HTTPReranker(url, key)`, y `mnemo.FakeEmbedder(dim)` determinista para pruebas.
+`uuid` es `[16]byte` (el tipo de `pgx/pgtype`), para no añadir una dependencia. El paquete entrega adaptadores listos: `mnemo.OpenAICompatibleChat(baseURL, key, model)`, `mnemo.OpenAICompatibleEmbedder(baseURL, key, model, dim)`, `mnemo.OpenAICompatibleRecallEmbedder(baseURL, key, model, dim)` (el mismo con un reintento, para `RecallEmbedder`), `mnemo.HTTPReranker(url, key)`, y `mnemo.FakeEmbedder(dim)` determinista para pruebas.
 
 Uso previsto, que será un `Example` ejecutable:
 

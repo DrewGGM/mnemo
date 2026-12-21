@@ -22,6 +22,8 @@ type recallRequest struct {
 type recallResponse struct {
 	Facts     []scoredFactJSON `json:"facts"`
 	Episodes  []episodeJSON    `json:"episodes"`
+	Sources   []mnemo.Source   `json:"sources"`
+	Degraded  []string         `json:"degraded"`
 	Usage     usageJSON        `json:"usage"`
 	TimingsMS timingsJSON      `json:"timings_ms"`
 }
@@ -41,8 +43,8 @@ type factJSON struct {
 	Sources   []sourceJSON `json:"sources"`
 }
 
-// scoredFactJSON is a fact of recall, which carries its similarity to the
-// query; GET /v1/facts/{id} has no query.
+// scoredFactJSON is a fact of recall, which carries its fused score; GET
+// /v1/facts/{id} has no query.
 type scoredFactJSON struct {
 	factJSON
 	Score float64 `json:"score"`
@@ -71,6 +73,7 @@ type episodeJSON struct {
 type timingsJSON struct {
 	Embed      int64 `json:"embed"`
 	Candidates int64 `json:"candidates"`
+	Fuse       int64 `json:"fuse"`
 	Assemble   int64 `json:"assemble"`
 	Total      int64 `json:"total"`
 }
@@ -113,10 +116,13 @@ func (d Deps) postRecall(w http.ResponseWriter, r *http.Request) {
 	d.respond(w, r, http.StatusOK, recallResponse{
 		Facts:    factsJSON(res.Facts),
 		Episodes: episodesJSON(res.Episodes),
+		Sources:  res.Sources,
+		Degraded: append([]string{}, res.Degraded...),
 		Usage:    usageJSON{EmbeddingTokens: res.Usage.EmbeddingTokens},
 		TimingsMS: timingsJSON{
 			Embed:      res.Timings.Embed.Milliseconds(),
 			Candidates: res.Timings.Candidates.Milliseconds(),
+			Fuse:       res.Timings.Fuse.Milliseconds(),
 			Assemble:   res.Timings.Assemble.Milliseconds(),
 			Total:      res.Timings.Total.Milliseconds(),
 		},

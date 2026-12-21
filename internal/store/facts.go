@@ -53,8 +53,8 @@ type FactSource struct {
 	Role       string
 }
 
-// FoundFact is a fact returned by a search, with its cosine similarity to
-// the query and its sources in the order they happened.
+// FoundFact is a fact returned by a search, with the score that search
+// ranks it by and its sources in the order they happened.
 type FoundFact struct {
 	ID        [16]byte
 	Statement string
@@ -133,14 +133,6 @@ const foundFactColumns = `id, statement, predicate, valid_from, valid_to, status
 // byValidity orders a chain or a timeline: the earliest valid_from first, an
 // open start before any date.
 const byValidity = `ORDER BY valid_from NULLS FIRST, recorded_at, id`
-
-const searchFactsSQL = `
-SELECT ` + foundFactColumns + `, 1 - (embedding <=> $3::vector) AS score
-FROM facts
-WHERE tenant_id = $1 AND subject_id = $2 AND embedding IS NOT NULL
-  AND (status = 'active' OR ($5 AND status = 'superseded'))
-ORDER BY embedding <=> $3::vector, id
-LIMIT $4`
 
 const factByIDSQL = `
 SELECT ` + foundFactColumns + ` FROM facts
@@ -403,33 +395,6 @@ func factEntities(f NewFact, entities map[string][16]byte) (subject [16]byte, ob
 	}
 	id := entities[extract.NormalizeName(f.Object)]
 	return subject, &id, nil
-}
-
-// SearchFactsByVector returns up to limit active facts of the subject, and
-// with history also its superseded ones, ordered by cosine distance to
-// query, nearest first, with ties broken by identifier, each with its
-// sources.
-func SearchFactsByVector(ctx context.Context, pool *pgxpool.Pool, s Scope, query []float32, limit int, history bool) ([]FoundFact, error) {
-	var found []FoundFact
-	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, searchFactsSQL, s.TenantID, s.SubjectID, vectorLiteral(query), limit, history)
-		if err != nil {
-			return err
-		}
-		found, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (FoundFact, error) {
-			var f FoundFact
-			err := scanFoundFact(row, &f, &f.Score)
-			return f, err
-		})
-		if err != nil || len(found) == 0 {
-			return err
-		}
-		return attachSources(ctx, tx, s, found)
-	})
-	if err != nil {
-		return nil, fmt.Errorf("search facts by vector: %w", err)
-	}
-	return found, nil
 }
 
 // FactByID returns the fact id of tenantID with its sources and its chain,

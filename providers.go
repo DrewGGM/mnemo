@@ -77,6 +77,16 @@ func OpenAICompatibleEmbedder(baseURL, apiKey, model string, dim int) Embedder {
 	return openAIEmbedder{e: e}
 }
 
+// OpenAICompatibleRecallEmbedder is OpenAICompatibleEmbedder with at most
+// one retry, for Config.RecallEmbedder (docs/quality-baseline.md §4).
+func OpenAICompatibleRecallEmbedder(baseURL, apiKey, model string, dim int) Embedder {
+	e, err := provider.NewEmbedder(baseURL, apiKey, model, dim)
+	if err != nil {
+		return invalidModel{err: err, dim: dim}
+	}
+	return openAIEmbedder{e: e.WithRetries(1)}
+}
+
 type openAIChat struct {
 	c *provider.Chat
 }

@@ -43,7 +43,8 @@ type Episode struct {
 	Role       string
 	Content    string
 	OccurredAt time.Time
-	// Score is the cosine similarity between the episode and the query.
+	// Score is the reciprocal rank fusion score of the episode in Recall
+	// (docs/architecture.md §9).
 	Score float64
 }
 
@@ -61,8 +62,8 @@ type Fact struct {
 	// Trust is user, assistant or untrusted: the least trusted role among
 	// its sources.
 	Trust string
-	// Score is the cosine similarity between the fact and the query, and
-	// zero outside Recall.
+	// Score is the reciprocal rank fusion score of the fact in Recall
+	// (docs/architecture.md §9), and zero outside it.
 	Score   float64
 	Sources []FactSource
 	// Chain is the other facts of its chain, ordered by validity; only
@@ -102,12 +103,18 @@ type FactSource struct {
 	Role       string
 }
 
-// RecallResult holds the facts and the episodes of the subject closest to
-// the query, most similar first, what Recall consumed and how long each
-// stage took.
+// RecallResult holds the facts and the episodes of the subject that the
+// query found, highest fused score first, the sources searched, what Recall
+// consumed and how long each stage took.
 type RecallResult struct {
 	Facts    []Fact
 	Episodes []Episode
+	// Sources are the sources searched: the requested ones, less those a
+	// degradation left out.
+	Sources []Source
+	// Degraded names the parts of recall that failed and were skipped:
+	// "vector" when the query could not be embedded.
+	Degraded []string
 	Usage    RecallUsage
 	Timings  Timings
 }
@@ -118,10 +125,12 @@ type RecallUsage struct {
 }
 
 // Timings is the duration of each stage of Recall: embedding the query,
-// searching the candidates and assembling the result within the budget.
+// searching the candidates, fusing them and assembling the result within
+// the budget.
 type Timings struct {
 	Embed      time.Duration
 	Candidates time.Duration
+	Fuse       time.Duration
 	Assemble   time.Duration
 	Total      time.Duration
 }
@@ -162,7 +171,6 @@ type RecallOption func(*recallOptions)
 type recallOptions struct {
 	maxTokens      int
 	sources        []Source
-	sourcesSet     bool
 	asOf           *time.Time
 	includeHistory bool
 }
@@ -170,15 +178,20 @@ type recallOptions struct {
 // Source is a list of candidates that Recall can search.
 type Source string
 
-// The sources Recall searches; without the Sources option, all of them.
+// The sources Recall searches; without the Sources option, all of them. A
+// vector source ranks by cosine similarity to the query's embedding, a
+// full-text one by ts_rank_cd of the query parsed with websearch_to_tsquery
+// and the tenant's text search configuration.
 const (
 	SourceFactsVector    Source = "facts.vector"
+	SourceFactsFTS       Source = "facts.fts"
 	SourceEpisodesVector Source = "episodes.vector"
+	SourceEpisodesFTS    Source = "episodes.fts"
 )
 
 // Sources limits Recall to the given sources; at least one is required.
 func Sources(sources ...Source) RecallOption {
-	return func(o *recallOptions) { o.sources, o.sourcesSet = sources, true }
+	return func(o *recallOptions) { o.sources = sources }
 }
 
 // AsOf makes Recall return the facts valid at t instead of the active

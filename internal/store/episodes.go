@@ -23,8 +23,8 @@ type NewEpisode struct {
 	Embedding  []float32
 }
 
-// FoundEpisode is an episode returned by a search, with its cosine
-// similarity to the query.
+// FoundEpisode is an episode returned by a search, with the score that
+// search ranks it by.
 type FoundEpisode struct {
 	ID         [16]byte
 	SessionID  string
@@ -44,13 +44,6 @@ SELECT $1, $2, $3, $4 + m.ord, m.role, m.content, m.occurred_at, m.trust, NULLIF
 FROM unnest($5::text[], $6::text[], $7::timestamptz[], $8::text[], $9::text[])
      WITH ORDINALITY AS m(role, content, occurred_at, trust, embedding, ord)
 RETURNING id, seq`
-
-const searchEpisodesSQL = `
-SELECT id, session_id, seq, role, content, occurred_at, 1 - (embedding <=> $3::vector) AS score
-FROM episodes
-WHERE tenant_id = $1 AND subject_id = $2 AND embedding IS NOT NULL
-ORDER BY embedding <=> $3::vector, id
-LIMIT $4`
 
 // lockSubject takes the subject's row lock, so concurrent writes of the
 // same subject number their episodes one after the other, and returns the
@@ -156,29 +149,6 @@ func SetEmbeddings(ctx context.Context, tx pgx.Tx, s Scope, ids [][16]byte, vecs
 		return fmt.Errorf("set embeddings: %w", err)
 	}
 	return nil
-}
-
-// SearchEpisodesByVector returns up to limit episodes of the subject ordered
-// by cosine distance to query, nearest first, with ties broken by identifier
-// so the same data always gives the same order.
-func SearchEpisodesByVector(ctx context.Context, pool *pgxpool.Pool, s Scope, query []float32, limit int) ([]FoundEpisode, error) {
-	var found []FoundEpisode
-	err := WithScope(ctx, pool, s, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, searchEpisodesSQL, s.TenantID, s.SubjectID, vectorLiteral(query), limit)
-		if err != nil {
-			return err
-		}
-		found, err = pgx.CollectRows(rows, pgx.RowToStructByPos[FoundEpisode])
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("search episodes by vector: %w", err)
-	}
-	// pgx returns timestamptz values in time.Local.
-	for i := range found {
-		found[i].OccurredAt = found[i].OccurredAt.UTC()
-	}
-	return found, nil
 }
 
 // vectorLiteral writes v in pgvector's text format, which PostgreSQL casts

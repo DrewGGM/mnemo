@@ -178,9 +178,16 @@ func runServe(ctx context.Context, getenv func(string) string, logger *slog.Logg
 	if err != nil {
 		return err
 	}
+	// Recall retries the embedder once and writes three times
+	// (docs/quality-baseline.md §4); newEmbedder checked the configuration.
+	var recallEmbedder mnemo.Embedder
+	if cfg.EmbedBaseURL != "" {
+		recallEmbedder = mnemo.OpenAICompatibleRecallEmbedder(cfg.EmbedBaseURL, cfg.EmbedAPIKey, cfg.EmbedModel, cfg.EmbedDim)
+	}
 	metrics := httpapi.NewMetrics()
 	mem, err := mnemo.Open(ctx, pool, mnemo.Config{
-		Chat: chat, Embedder: embedder, Logger: logger, Observer: metrics, DailyExtractionTokens: cfg.DailyExtractionTokens,
+		Chat: chat, Embedder: embedder, RecallEmbedder: recallEmbedder, Logger: logger, Observer: metrics,
+		DailyExtractionTokens: cfg.DailyExtractionTokens,
 	})
 	if err != nil {
 		return err

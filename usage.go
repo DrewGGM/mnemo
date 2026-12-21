@@ -26,7 +26,7 @@ type Observer interface {
 	// failed.
 	ProviderCall(op string, u Usage, d time.Duration, err error)
 	// Stage reports how long a stage of op took: embed, candidates,
-	// assemble or total for recall.
+	// fuse, assemble or total for recall.
 	Stage(op, stage string, d time.Duration)
 	// Job reports how an attempt of a job of kind ended (done, error,
 	// postponed or lease_lost) and how long it ran.
@@ -93,7 +93,7 @@ func (m *Memory) Stats(ctx context.Context) (Stats, error) {
 
 // embed embeds texts for c and records the call.
 func (m *Memory) embed(ctx context.Context, c call, texts []string) ([][]float32, error) {
-	vecs, u, d, err := m.embedNow(ctx, texts)
+	vecs, u, d, err := m.embedNow(ctx, m.embedder, texts)
 	m.charge(ctx, c, u, d, err)
 	return vecs, err
 }
@@ -103,11 +103,11 @@ func (m *Memory) embedFor(c call) jobs.Embed {
 	return func(ctx context.Context, texts []string) ([][]float32, error) { return m.embed(ctx, c, texts) }
 }
 
-// embedNow calls the embedder and checks its vectors, without recording
+// embedNow calls e and checks its vectors, without recording
 // the call.
-func (m *Memory) embedNow(ctx context.Context, texts []string) ([][]float32, Usage, time.Duration, error) {
+func (m *Memory) embedNow(ctx context.Context, e Embedder, texts []string) ([][]float32, Usage, time.Duration, error) {
 	start := time.Now()
-	vecs, u, err := m.embedder.Embed(ctx, texts)
+	vecs, u, err := e.Embed(ctx, texts)
 	d := time.Since(start)
 	if err == nil {
 		err = checkVectors(vecs, len(texts))

@@ -349,7 +349,7 @@
           "subject": {"$ref": "#/components/schemas/Identifier"},
           "query": {"type": "string", "minLength": 1, "description": "At most 32768 bytes"},
           "max_tokens": {"type": "integer", "minimum": 1, "maximum": 16000, "default": 1500},
-          "sources": {"type": "array", "minItems": 1, "items": {"$ref": "#/components/schemas/Source"}, "description": "Every source if omitted; facts.fts, facts.graph and episodes.fts arrive with T-021 and T-022"},
+          "sources": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/components/schemas/Source"}, "description": "Every source if omitted; facts.graph arrives with T-022. Each source returns up to 40 candidates, fused by reciprocal rank"},
           "as_of": {"type": "string", "format": "date-time", "description": "Returns the facts valid at this instant, superseded ones included, instead of the active ones; it must carry a time zone"},
           "include_history": {"type": "boolean", "default": false, "description": "Also returns superseded facts; with as_of, those whose validity ended by then"},
           "rerank": {"type": "boolean", "default": false, "x-mnemo-task": "T-023"},
@@ -400,16 +400,16 @@
       },
       "RecallResponse": {
         "type": "object",
-        "required": ["facts", "episodes", "usage", "timings_ms"],
+        "required": ["facts", "episodes", "sources", "degraded", "usage", "timings_ms"],
         "properties": {
           "facts": {"type": "array", "items": {"$ref": "#/components/schemas/ScoredFact"}},
           "episodes": {"type": "array", "items": {"$ref": "#/components/schemas/Episode"}},
           "context": {"type": "string", "description": "<memory>…</memory>, one line per item", "x-mnemo-task": "T-024"},
           "no_evidence": {"type": "boolean", "x-mnemo-task": "T-024"},
-          "sources": {"type": "array", "items": {"$ref": "#/components/schemas/Source"}, "description": "The sources searched", "x-mnemo-task": "T-021"},
-          "degraded": {"type": "array", "items": {"type": "string"}, "x-mnemo-task": "T-021"},
+          "sources": {"type": "array", "items": {"$ref": "#/components/schemas/Source"}, "description": "The sources searched: the requested ones, less those a degradation left out"},
+          "degraded": {"type": "array", "items": {"type": "string"}, "description": "The parts of recall that failed and were skipped: vector when the query could not be embedded"},
           "usage": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Tokens the recall consumed: embedding_tokens, and later rerank_tokens"},
-          "timings_ms": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Milliseconds per stage: embed, candidates, assemble, total, and later fuse and rerank"}
+          "timings_ms": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Milliseconds per stage: embed, candidates, fuse, assemble, total, and later rerank"}
         }
       },
       "FactPage": {

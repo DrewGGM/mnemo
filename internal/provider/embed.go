@@ -28,6 +28,14 @@ func NewEmbedder(baseURL, apiKey, model string, dim int) (*Embedder, error) {
 	return &Embedder{ep: ep, dim: dim}, nil
 }
 
+// WithRetries returns a copy of e that repeats a failed attempt at most n
+// times instead of 3, within the same 5 s.
+func (e *Embedder) WithRetries(n int) *Embedder {
+	c := *e
+	c.ep.retries = n
+	return &c
+}
+
 // Dim is the length of every vector Embed returns.
 func (e *Embedder) Dim() int { return e.dim }
 
